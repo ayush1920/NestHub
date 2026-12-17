@@ -1,0 +1,721 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <title>Operator Sign In — NestHub</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <style>
+    @layer reset, base, theme, components, utilities;
+
+    @layer theme {
+      :root {
+        --bg-canvas: #030303;
+        --bg-card: #0A0A0A;
+        --bg-well: #111111;
+        --bg-hover: #171717;
+        --border-subtle: #1F1F1F;
+        --border-active: #303030;
+        --accent: #10A37F;
+        --accent-bright: #19C37D;
+        --accent-hover: #FFFFFF;
+        --accent-ink: #050505;
+        --text-primary: #F5F5F5;
+        --text-secondary: #A1A1A1;
+        --text-muted: #737373;
+        --status-danger: #EF4444;
+        --status-danger-bg: rgba(239, 68, 68, 0.12);
+        --status-danger-border: rgba(239, 68, 68, 0.40);
+        --status-ok: #10A37F;
+        --font-sans: 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+        --radius-md: 8px;
+        --radius-lg: 12px;
+      }
+    }
+
+    @layer reset {
+      :where(html, body, main, section, header, footer, form, div, input, button, a, svg, path, rect, span, p, h1) {
+        box-sizing: border-box;
+      }
+      body, h1, p {
+        margin: 0;
+      }
+    }
+
+    @layer base {
+      html {
+        color-scheme: dark;
+        background-color: var(--bg-canvas);
+        color: var(--text-primary);
+        font-family: var(--font-sans);
+        -webkit-font-smoothing: antialiased;
+      }
+
+      body {
+        min-block-size: 100dvh;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        background-color: var(--bg-canvas);
+        color: var(--text-primary);
+        font-size: 0.875rem;
+        line-height: 1.45;
+      }
+
+      :where(a:any-link, button, input):focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+
+      [hidden] {
+        display: none !important;
+      }
+    }
+
+    @layer components {
+      .visually-hidden:where(:not(:focus-within, :active)) {
+        position: absolute !important;
+        clip-path: inset(50%) !important;
+        overflow: hidden !important;
+        width: 1px !important;
+        height: 1px !important;
+        margin: -1px !important;
+        padding: 0 !important;
+        border: 0 !important;
+        white-space: nowrap !important;
+      }
+
+      .skip-link:focus {
+        position: fixed;
+        inset-block-start: 0.75rem;
+        inset-inline-start: 0.75rem;
+        z-index: 50;
+        padding: 0.625rem 1rem;
+        background: var(--accent);
+        color: var(--accent-ink);
+        border-radius: var(--radius-md);
+        font-weight: 600;
+        text-decoration: none;
+      }
+
+      .auth-main {
+        flex: 1;
+        display: grid;
+        place-items: safe center;
+        padding: 2.5rem 1rem;
+        inline-size: 100%;
+      }
+
+      .auth-shell {
+        inline-size: 100%;
+        max-inline-size: 26.25rem;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 1.75rem;
+      }
+
+      .brand-lockup {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 0.75rem;
+      }
+
+      .brand-badge {
+        inline-size: 2.5rem;
+        block-size: 2.5rem;
+        border-radius: var(--radius-lg);
+        background-color: var(--bg-card);
+        border: 1px solid var(--border-subtle);
+        display: grid;
+        place-items: center;
+      }
+
+      .domain-tag {
+        font-family: var(--font-mono);
+        font-size: 0.75rem;
+        font-weight: 500;
+        letter-spacing: 0.06em;
+        color: var(--text-secondary);
+      }
+
+      .auth-card {
+        inline-size: 100%;
+        background-color: var(--bg-card);
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--radius-lg);
+        padding: 1.75rem;
+      }
+
+      .auth-title {
+        font-size: 1.5rem;
+        line-height: 1.3;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+        margin-block-end: 1.25rem;
+      }
+
+      .info-callout {
+        display: flex;
+        align-items: flex-start;
+        gap: 0.75rem;
+        padding: 0.875rem;
+        margin-block-end: 1.375rem;
+        background-color: var(--bg-well);
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--radius-md);
+      }
+
+      .info-icon {
+        flex-shrink: 0;
+        margin-block-start: 0.125rem;
+        color: var(--accent-bright);
+      }
+
+      .info-text {
+        font-size: 0.8125rem;
+        line-height: 1.5;
+        color: var(--text-secondary);
+      }
+
+      .auth-form {
+        display: flex;
+        flex-direction: column;
+        gap: 1.125rem;
+      }
+
+      .field {
+        display: flex;
+        flex-direction: column;
+        gap: 0.375rem;
+      }
+
+      .field-label {
+        font-size: 0.8125rem;
+        font-weight: 500;
+        color: var(--text-primary);
+      }
+
+      .input-wrap {
+        position: relative;
+        display: flex;
+        align-items: center;
+      }
+
+      .field-input {
+        inline-size: 100%;
+        min-block-size: 2.75rem;
+        padding-block: 0.625rem;
+        padding-inline: 0.875rem;
+        background-color: var(--bg-well);
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--radius-md);
+        color: var(--text-primary);
+        font-family: var(--font-sans);
+        font-size: 1rem;
+        transition: border-color 150ms ease, background-color 150ms ease;
+      }
+
+      .field-input--password {
+        padding-inline-end: 3rem;
+      }
+
+      .field-input::placeholder {
+        color: var(--text-muted);
+      }
+
+      .field-input:hover:not(:disabled) {
+        border-color: var(--border-active);
+      }
+
+      .field-input:focus-visible {
+        border-color: var(--accent);
+        outline: 2px solid var(--accent);
+        outline-offset: 0;
+      }
+
+      .field-input:is(:user-invalid, .user-invalid-fallback) {
+        border-color: var(--status-danger);
+        background-color: var(--status-danger-bg);
+      }
+
+      .field-input:user-valid {
+        border-color: var(--border-active);
+      }
+
+      .toggle-pw {
+        position: absolute;
+        inset-inline-end: 0.25rem;
+        min-inline-size: 2.5rem;
+        min-block-size: 2.5rem;
+        display: grid;
+        place-items: center;
+        background: transparent;
+        border: 0;
+        border-radius: var(--radius-md);
+        color: var(--text-secondary);
+        cursor: pointer;
+        transition: color 150ms ease, background-color 150ms ease;
+      }
+
+      .toggle-pw:hover {
+        color: var(--text-primary);
+        background-color: var(--bg-hover);
+      }
+
+      .field-error {
+        display: none;
+        align-items: center;
+        gap: 0.375rem;
+        font-size: 0.8125rem;
+        color: var(--status-danger);
+      }
+
+      .field:has(.field-input:is(:user-invalid, .user-invalid-fallback)) .field-error {
+        display: flex;
+      }
+
+      .error-glyph {
+        display: inline-grid;
+        place-items: center;
+        inline-size: 1rem;
+        block-size: 1rem;
+        border-radius: 9999px;
+        background-color: var(--status-danger-bg);
+        border: 1px solid var(--status-danger-border);
+        font-family: var(--font-mono);
+        font-size: 0.6875rem;
+        font-weight: 600;
+        flex-shrink: 0;
+      }
+
+      .alert-banner {
+        display: flex;
+        align-items: flex-start;
+        gap: 0.625rem;
+        padding: 0.75rem 0.875rem;
+        background-color: var(--status-danger-bg);
+        border: 1px solid var(--status-danger-border);
+        border-radius: var(--radius-md);
+        color: #F6B2B2;
+        font-size: 0.8125rem;
+      }
+
+      .alert-banner[hidden] {
+        display: none;
+      }
+
+      .btn-primary {
+        inline-size: 100%;
+        min-block-size: 2.75rem;
+        margin-block-start: 0.25rem;
+        padding: 0.625rem 1rem;
+        background-color: var(--text-primary);
+        color: var(--accent-ink);
+        border: 1px solid transparent;
+        border-radius: 9999px;
+        font-family: var(--font-sans);
+        font-size: 0.875rem;
+        font-weight: 600;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0.5rem;
+        transition: background-color 150ms ease, opacity 150ms ease;
+      }
+
+      .btn-primary:hover:not(:disabled) {
+        background-color: var(--accent-hover);
+      }
+
+      .btn-primary:disabled {
+        opacity: 0.7;
+        cursor: wait;
+      }
+
+      .auth-footer {
+        border-top: 1px solid var(--border-subtle);
+        background-color: var(--bg-canvas);
+        padding: 1rem;
+      }
+
+      .footer-inner {
+        max-inline-size: 80rem;
+        margin-inline: auto;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: center;
+        gap: 0.5rem 1.25rem;
+        font-size: 0.75rem;
+        color: var(--text-secondary);
+      }
+
+      .footer-sep {
+        color: var(--border-active);
+        user-select: none;
+      }
+
+      .footer-links {
+        display: flex;
+        align-items: center;
+        gap: 1.25rem;
+      }
+
+      .footer-link {
+        color: var(--text-secondary);
+        text-decoration: none;
+        padding-block: 0.25rem;
+        transition: color 150ms ease;
+      }
+
+      .footer-link:hover {
+        color: var(--text-primary);
+      }
+
+      @media (max-width: 480px) {
+        .auth-card {
+          padding: 1.375rem;
+        }
+      }
+
+      @media (pointer: coarse) {
+        .footer-link {
+          min-block-size: 2.75rem;
+          display: inline-flex;
+          align-items: center;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .field-input,
+        .toggle-pw,
+        .btn-primary,
+        .footer-link {
+          transition: none;
+        }
+      }
+    }
+  </style>
+</head>
+<body>
+  <a href="#username" class="skip-link visually-hidden">Skip to sign in form</a>
+
+  <main class="auth-main">
+    <div class="auth-shell">
+      <div class="brand-lockup">
+        <div class="brand-badge" style="color:#19C37D;">
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter">
+            <rect height="7" width="7" x="3" y="3"/>
+            <rect height="7" width="7" x="14" y="3"/>
+            <rect height="7" width="7" x="3" y="14"/>
+            <path d="M14 17.5h7M17.5 14v7"/>
+          </svg>
+        </div>
+        <span id="login-domain-tag" class="domain-tag">127.0.0.1:8090</span>
+      </div>
+
+      <section class="auth-card" aria-labelledby="auth-heading">
+        <h1 id="auth-heading" class="auth-title">Operator Sign In</h1>
+
+        <div class="info-callout">
+          <svg class="info-icon" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"/>
+            <path d="M12 16v-4"/>
+            <path d="M12 8h.01"/>
+          </svg>
+          <p class="info-text">
+            Authenticating activates both the web download queue and the iOS Safari Userscript auto-detector.
+          </p>
+        </div>
+
+        <form id="signin-form" class="auth-form" novalidate>
+          <div id="auth-alert" class="alert-banner" role="alert" hidden></div>
+
+          <div class="field">
+            <label for="username" class="field-label">Username</label>
+            <input
+              id="username"
+              name="username"
+              type="text"
+              class="field-input"
+              autocomplete="username"
+              autocapitalize="none"
+              autocorrect="off"
+              spellcheck="false"
+              placeholder="root"
+              required
+              data-error="username-error"
+              aria-invalid="false"
+              autofocus
+            >
+            <div id="username-error" class="field-error">
+              <span class="error-glyph" role="img" aria-label="Error">!</span>
+              <span>Enter your operator username.</span>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="password" class="field-label">Password</label>
+            <div class="input-wrap">
+              <input
+                id="password"
+                name="password"
+                type="password"
+                class="field-input field-input--password"
+                autocomplete="current-password"
+                placeholder="Enter password"
+                required
+                data-error="password-error"
+                aria-invalid="false"
+              >
+              <button
+                id="toggle-password"
+                type="button"
+                class="toggle-pw"
+                aria-label="Show password"
+                aria-pressed="false"
+              >
+                <svg id="eye-show" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/>
+                  <circle cx="12" cy="12" r="3"/>
+                </svg>
+                <svg id="eye-hide" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" hidden>
+                  <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/>
+                  <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/>
+                  <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/>
+                  <line x1="2" x2="22" y1="2" y2="22"/>
+                </svg>
+              </button>
+            </div>
+            <div id="password-error" class="field-error">
+              <span class="error-glyph" role="img" aria-label="Error">!</span>
+              <span>Enter your account password.</span>
+            </div>
+          </div>
+
+          <button id="submit-btn" type="submit" class="btn-primary">
+            <span id="submit-label">Sign In</span>
+          </button>
+        </form>
+      </section>
+    </div>
+  </main>
+
+  <footer class="auth-footer">
+    <div class="footer-inner">
+      <span>NestHub Media Workbench</span>
+    </div>
+  </footer>
+
+  <script>
+    (() => {
+      const domainTag = document.getElementById('login-domain-tag');
+      if (domainTag && window.location.host) domainTag.textContent = window.location.host;
+      const form = document.getElementById('signin-form');
+      const usernameInput = document.getElementById('username');
+      const passwordInput = document.getElementById('password');
+      const toggleBtn = document.getElementById('toggle-password');
+      const eyeShow = document.getElementById('eye-show');
+      const eyeHide = document.getElementById('eye-hide');
+      const authAlert = document.getElementById('auth-alert');
+      const submitBtn = document.getElementById('submit-btn');
+      const submitLabel = document.getElementById('submit-label');
+
+      const announcer = document.createElement('div');
+      announcer.setAttribute('aria-live', 'polite');
+      announcer.className = 'visually-hidden';
+      document.body.append(announcer);
+
+      let announceTimer;
+      let announcedField;
+
+      const supportsUserInvalid = CSS.supports('selector(:user-invalid)');
+      const dirtyState = new WeakMap();
+      const flagged = new WeakSet();
+      const announced = new WeakSet();
+
+      const spokenText = (node) => {
+        const copy = node.cloneNode(true);
+        copy.querySelectorAll('[aria-hidden="true"]').forEach((n) => n.remove());
+        copy.querySelectorAll('[role="img"][aria-label]').forEach((n) => n.replaceWith(n.getAttribute('aria-label') + ': '));
+        return copy.textContent.replace(/\s+/g, ' ').trim();
+      };
+
+      const linkError = (el, shown) => {
+        const errorId = el.dataset.error;
+        if (!errorId) return;
+        const ids = (el.getAttribute('aria-describedby') || '').split(/\s+/).filter((id) => id && id !== errorId);
+        if (shown) ids.push(errorId);
+        if (ids.length) el.setAttribute('aria-describedby', ids.join(' '));
+        else el.removeAttribute('aria-describedby');
+      };
+
+      const announceError = (el) => {
+        const err = document.getElementById(el.dataset.error);
+        if (!err) return;
+        const label = el.labels?.[0] ? spokenText(el.labels[0]) + ': ' : '';
+        clearTimeout(announceTimer);
+        announcer.textContent = '';
+        announcedField = el;
+        announceTimer = setTimeout(() => {
+          announcer.textContent = label + spokenText(err);
+        }, 500);
+      };
+
+      const isInvalidControl = (el) => {
+        if (supportsUserInvalid) return el.matches(':user-invalid');
+        return el.classList.contains('user-invalid-fallback');
+      };
+
+      const syncAria = (el, announce = false) => {
+        if (!el.matches?.('input')) return;
+        if (!supportsUserInvalid) {
+          const state = dirtyState.get(el);
+          if (state?.hasBlurred) {
+            el.classList.toggle('user-invalid-fallback', !el.validity.valid);
+          }
+        }
+        const invalid = isInvalidControl(el);
+        if (invalid) {
+          if (announce && !announced.has(el)) {
+            announceError(el);
+            announced.add(el);
+          }
+          el.setAttribute('aria-invalid', 'true');
+          linkError(el, true);
+          flagged.add(el);
+        } else if (flagged.has(el) || el.getAttribute('aria-invalid') !== 'true') {
+          el.setAttribute('aria-invalid', 'false');
+          linkError(el, false);
+          flagged.delete(el);
+          announced.delete(el);
+          if (announcedField === el) {
+            clearTimeout(announceTimer);
+            announcer.textContent = '';
+          }
+        }
+      };
+
+      [usernameInput, passwordInput].forEach((el) => syncAria(el));
+
+      document.addEventListener('blur', (e) => {
+        const el = e.target;
+        if (!el.matches?.('input')) return;
+        const st = dirtyState.get(el) || { hasInteracted: false, hasBlurred: false };
+        st.hasBlurred = true;
+        dirtyState.set(el, st);
+        syncAria(el, true);
+      }, true);
+
+      document.addEventListener('input', (e) => {
+        const el = e.target;
+        if (!el.matches?.('input')) return;
+        const st = dirtyState.get(el) || { hasInteracted: false, hasBlurred: false };
+        st.hasInteracted = true;
+        dirtyState.set(el, st);
+        if (!supportsUserInvalid && st.hasBlurred) {
+          el.classList.toggle('user-invalid-fallback', !el.validity.valid);
+        }
+        if (el.hasAttribute('aria-invalid')) syncAria(el);
+      });
+
+      document.addEventListener('invalid', (e) => {
+        const el = e.target;
+        if (!el.matches?.('input')) return;
+        dirtyState.set(el, { hasInteracted: true, hasBlurred: true });
+        el.classList.toggle('user-invalid-fallback', !el.validity.valid);
+        announced.add(el);
+        syncAria(el);
+      }, true);
+
+      toggleBtn.addEventListener('click', () => {
+        const reveal = passwordInput.type === 'password';
+        passwordInput.type = reveal ? 'text' : 'password';
+        toggleBtn.setAttribute('aria-pressed', String(reveal));
+        toggleBtn.setAttribute('aria-label', reveal ? 'Hide password' : 'Show password');
+        eyeShow.hidden = reveal;
+        eyeHide.hidden = !reveal;
+      });
+
+      const showBanner = (msg) => {
+        authAlert.textContent = msg;
+        authAlert.hidden = false;
+      };
+
+      const clearBanner = () => {
+        authAlert.hidden = true;
+        authAlert.textContent = '';
+      };
+
+      const safeNextTarget = () => {
+        const nextParam = new URLSearchParams(window.location.search).get('next');
+        if (nextParam && nextParam.startsWith('/') && !nextParam.startsWith('//')) {
+          return nextParam;
+        }
+        return '/';
+      };
+
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        clearBanner();
+
+        if (!form.checkValidity()) {
+          const firstInvalid = [usernameInput, passwordInput].find((el) => !el.validity.valid);
+          [usernameInput, passwordInput].forEach((el) => {
+            el.classList.toggle('user-invalid-fallback', !el.validity.valid);
+            syncAria(el);
+          });
+          if (firstInvalid) firstInvalid.focus();
+          return;
+        }
+
+        const username = usernameInput.value.trim();
+        const password = passwordInput.value;
+        if (!username) {
+          usernameInput.classList.add('user-invalid-fallback');
+          syncAria(usernameInput, true);
+          usernameInput.focus();
+          return;
+        }
+
+        submitBtn.disabled = true;
+        submitLabel.textContent = 'Signing in...';
+
+        try {
+          const res = await fetch('/api/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username, password }),
+            credentials: 'same-origin'
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            showBanner(data.error || 'Invalid operator credentials.');
+            passwordInput.focus();
+            passwordInput.select();
+            return;
+          }
+          if (data.token) {
+            window.dispatchEvent(new CustomEvent('hls-auth-token', { detail: data.token }));
+          }
+          setTimeout(() => {
+            window.location.replace(safeNextTarget());
+          }, 80);
+        } catch (err) {
+          showBanner('Network error while connecting to server.');
+        } finally {
+          submitBtn.disabled = false;
+          submitLabel.textContent = 'Sign In';
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

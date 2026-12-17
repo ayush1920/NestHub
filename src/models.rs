@@ -1,0 +1,191 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum JobStatus {
+    Queued,
+    Inspecting,
+    Downloading,
+    Paused,
+    Muxing,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadMode {
+    Auto,
+    Parallel,
+    Ffmpeg,
+    Aria2,
+}
+
+impl Default for DownloadMode {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DownloadJob {
+    pub id: String,
+    pub url: String,
+    pub title: String,
+    pub filename: String,
+    pub mode: DownloadMode,
+    pub resolved_mode: String,
+    pub status: JobStatus,
+    pub connections: usize,
+    pub segments_total: usize,
+    pub segments_done: usize,
+    #[serde(default)]
+    pub segments_skipped: usize,
+    pub bytes_downloaded: u64,
+    pub total_bytes: Option<u64>,
+    pub speed_bps: u64,
+    pub progress_pct: f64,
+    pub error: Option<String>,
+    pub output_file: Option<String>,
+    pub output_size: Option<u64>,
+    #[serde(default)]
+    pub temp_target: Option<String>,
+    #[serde(default)]
+    pub crc32: Option<String>,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub verified_bytes: Option<u64>,
+    #[serde(default)]
+    pub verified_streams: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateDownloadRequest {
+    pub url: String,
+    pub filename: Option<String>,
+    #[serde(default)]
+    pub mode: DownloadMode,
+    pub connections: Option<usize>,
+    #[serde(default)]
+    pub headers: Option<HashMap<String, String>>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct ResumeDownloadRequest {
+    pub url: Option<String>,
+    #[serde(default)]
+    pub headers: Option<HashMap<String, String>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpdateConnectionsRequest {
+    pub connections: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct DownloadOutcome {
+    pub file_name: String,
+    pub file_size: u64,
+    pub crc32: Option<String>,
+    pub sha256: Option<String>,
+    pub verified_bytes: Option<u64>,
+    pub verified_streams: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct InspectRequest {
+    pub url: String,
+    #[serde(default)]
+    pub headers: Option<HashMap<String, String>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VariantInfo {
+    pub url: String,
+    pub bandwidth: u64,
+    pub resolution: Option<String>,
+    pub codecs: Option<String>,
+    pub label: String,
+    pub estimated_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InspectResponse {
+    pub kind: String,
+    pub variants: Vec<VariantInfo>,
+    pub segment_count: Option<usize>,
+    pub duration_secs: Option<f64>,
+    pub estimated_bytes: Option<u64>,
+    pub encrypted: bool,
+    pub is_live: bool,
+}
+
+pub const DEFAULT_OPERATOR_USER: &str = "root";
+pub const DEFAULT_OPERATOR_PASS: &str = "Password@1234";
+
+fn env_any(keys: &[&str]) -> Option<String> {
+    for k in keys {
+        if let Ok(v) = std::env::var(k) {
+            let trimmed = v.trim().to_string();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone)]
+pub struct AppConfig {
+    pub bind_addr: String,
+    pub username: String,
+    pub password: String,
+    pub env_user_set: bool,
+    pub env_pass_set: bool,
+    pub download_dir: PathBuf,
+    pub data_dir: PathBuf,
+    pub temp_dir: PathBuf,
+    pub aria2_rpc_url: String,
+    pub aria2_rpc_secret: String,
+}
+
+impl AppConfig {
+    pub fn from_env() -> Self {
+        let env_user = env_any(&["NESTHUB_USER", "HLS_USER"]);
+        let env_pass = env_any(&["NESTHUB_PASS", "HLS_PASS"]);
+        let default_temp = std::env::temp_dir()
+            .join("nesthub")
+            .to_string_lossy()
+            .into_owned();
+        Self {
+            bind_addr: env_any(&["NESTHUB_BIND", "HLS_BIND"])
+                .unwrap_or_else(|| "127.0.0.1:8090".to_string()),
+            env_user_set: env_user.is_some(),
+            env_pass_set: env_pass.is_some(),
+            username: env_user.unwrap_or_else(|| DEFAULT_OPERATOR_USER.to_string()),
+            password: env_pass.unwrap_or_else(|| DEFAULT_OPERATOR_PASS.to_string()),
+            download_dir: PathBuf::from(
+                env_any(&["NESTHUB_DOWNLOAD_DIR", "HLS_DOWNLOAD_DIR"])
+                    .unwrap_or_else(|| "./downloads".to_string()),
+            ),
+            data_dir: PathBuf::from(
+                env_any(&["NESTHUB_DATA_DIR", "HLS_DATA_DIR"])
+                    .unwrap_or_else(|| "./data".to_string()),
+            ),
+            temp_dir: PathBuf::from(
+                env_any(&["NESTHUB_TEMP_DIR", "HLS_TEMP_DIR"]).unwrap_or(default_temp),
+            ),
+            aria2_rpc_url: env_any(&["ARIA2_RPC_URL"])
+                .unwrap_or_else(|| "http://127.0.0.1:6800/jsonrpc".to_string()),
+            aria2_rpc_secret: std::env::var("ARIA2_RPC_SECRET").unwrap_or_default(),
+        }
+    }
+}
