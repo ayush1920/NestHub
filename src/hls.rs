@@ -30,6 +30,44 @@ use tokio::{
 use url::Url;
 
 const PLAYBACK_LOOKAHEAD_SECS: f64 = 180.0;
+const MAX_FATAL_RETRY_ROUNDS: u32 = 8;
+const MAX_NOT_FOUND_RETRY_ROUNDS: u32 = 6;
+const MAX_EMPTY_RETRY_ROUNDS_LARGE: u32 = 4;
+const MAX_EMPTY_RETRY_ROUNDS_DECOY: u32 = 2;
+
+fn segment_retry_delay_ms(round: u32) -> u64 {
+    match round {
+        0 => 1500,
+        1 => 3000,
+        2 => 6000,
+        3 => 10000,
+        4 => 15000,
+        5 => 20000,
+        6 => 25000,
+        _ => 30000,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SegmentFailKind {
+    Fatal,
+    NotFound,
+    EmptyPlaceholder { raw_len: usize },
+}
+
+fn max_retry_rounds(kind: SegmentFailKind) -> u32 {
+    match kind {
+        SegmentFailKind::Fatal => MAX_FATAL_RETRY_ROUNDS,
+        SegmentFailKind::NotFound => MAX_NOT_FOUND_RETRY_ROUNDS,
+        SegmentFailKind::EmptyPlaceholder { raw_len } => {
+            if raw_len <= 256 {
+                MAX_EMPTY_RETRY_ROUNDS_DECOY
+            } else {
+                MAX_EMPTY_RETRY_ROUNDS_LARGE
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct SegmentRecord {
@@ -311,7 +349,7 @@ async fn wait_while_paused(pause_flag: &AtomicBool, cancel_flag: &AtomicBool) ->
 
 #[derive(Clone, Copy)]
 enum SkipOutcome {
-    EmptyPlaceholder,
+    EmptyPlaceholder { raw_len: usize },
     NotFound,
 }
 
@@ -322,10 +360,15 @@ enum SegmentTaskOutcome {
         size: u64,
         crc32: u32,
     },
-    Skipped {
+    SoftFail {
         index: usize,
         local_name: String,
         outcome: SkipOutcome,
+        err: String,
+    },
+    RetryableFatal {
+        index: usize,
+        err: String,
     },
     Gone {
         index: usize,
@@ -400,6 +443,7 @@ async fn fetch_bytes_resilient(
     url: &str,
     headers: &HeaderMap,
     prefer_curl: bool,
+    try_curl_fallback: bool,
     byte_range: Option<(u64, u64)>,
 ) -> Result<Vec<u8>, FetchBytesError> {
     let mut effective_headers = headers.clone();
@@ -427,24 +471,49 @@ async fn fetch_bytes_resilient(
             } else {
                 None
             };
-            let bytes = resp
-                .bytes()
-                .await
-                .map(|b| b.to_vec())
-                .map_err(|e| FetchBytesError::Fatal(format!("read error: {e}")))?;
-            validate_and_slice_range(st, bytes, byte_range, expected_len)
-        }
-        Ok((_, resp)) if is_retryable_auth_status(resp.status()) => {
-            if let Ok((_, st, _, body)) = fetch_curl_validated(url, &effective_headers, None).await {
-                if st.is_success() {
-                    return validate_and_slice_range(st, body, byte_range, None);
+            match resp.bytes().await {
+                Ok(b) => validate_and_slice_range(st, b.to_vec(), byte_range, expected_len),
+                Err(e) => {
+                    if try_curl_fallback {
+                        if let Ok((_, st2, _, body)) =
+                            fetch_curl_validated(url, &effective_headers, None).await
+                        {
+                            if st2.is_success() {
+                                return validate_and_slice_range(st2, body, byte_range, None);
+                            }
+                            return Err(classify_http_failure(st2));
+                        }
+                    }
+                    Err(FetchBytesError::Fatal(format!("read error: {e}")))
                 }
-                return Err(classify_http_failure(st));
             }
-            Err(FetchBytesError::Fatal(format!("HTTP {}", resp.status())))
+        }
+        Ok((_, resp)) if try_curl_fallback || is_retryable_auth_status(resp.status()) => {
+            let st = resp.status();
+            if let Ok((_, st2, _, body)) =
+                fetch_curl_validated(url, &effective_headers, None).await
+            {
+                if st2.is_success() {
+                    return validate_and_slice_range(st2, body, byte_range, None);
+                }
+                return Err(classify_http_failure(st2));
+            }
+            Err(classify_http_failure(st))
         }
         Ok((_, resp)) => Err(classify_http_failure(resp.status())),
-        Err(e) => Err(FetchBytesError::Fatal(e)),
+        Err(e) => {
+            if try_curl_fallback {
+                if let Ok((_, st2, _, body)) =
+                    fetch_curl_validated(url, &effective_headers, None).await
+                {
+                    if st2.is_success() {
+                        return validate_and_slice_range(st2, body, byte_range, None);
+                    }
+                    return Err(classify_http_failure(st2));
+                }
+            }
+            Err(FetchBytesError::Fatal(e))
+        }
     }
 }
 
@@ -679,7 +748,7 @@ pub async fn inspect_media_url(
         if let Some(first_var) = variants.first() {
             if let Ok(Ok(sub_bytes)) = tokio::time::timeout(
                 Duration::from_secs(4),
-                fetch_bytes_resilient(client, &first_var.url, &winning_headers, used_curl, None),
+                fetch_bytes_resilient(client, &first_var.url, &winning_headers, used_curl, true, None),
             )
             .await
             {
@@ -1064,9 +1133,10 @@ async fn execute_parallel_segments(
                     existing.clone()
                 } else {
                     let name = format!("key_{}.key", key_cache.len());
-                    let key_bytes = fetch_bytes_resilient(client, &resolved, headers, prefer_curl, None)
-                        .await
-                        .map_err(|e| format!("Failed fetching AES key: {}", e.into_string()))?;
+                    let key_bytes =
+                        fetch_bytes_resilient(client, &resolved, headers, prefer_curl, true, None)
+                            .await
+                            .map_err(|e| format!("Failed fetching AES key: {}", e.into_string()))?;
                     if key_bytes.is_empty() {
                         return Err("AES key URI returned 0 bytes".to_string());
                     }
@@ -1104,10 +1174,16 @@ async fn execute_parallel_segments(
                     existing.clone()
                 } else {
                     let name = format!("init_{}.mp4", map_cache.len());
-                    let map_bytes =
-                        fetch_bytes_resilient(client, &resolved, headers, prefer_curl, map_range)
-                            .await
-                            .map_err(|e| format!("Failed fetching init segment: {}", e.into_string()))?;
+                    let map_bytes = fetch_bytes_resilient(
+                        client,
+                        &resolved,
+                        headers,
+                        prefer_curl,
+                        true,
+                        map_range,
+                    )
+                    .await
+                    .map_err(|e| format!("Failed fetching init segment: {}", e.into_string()))?;
                     if map_bytes.is_empty() {
                         return Err("Init map URI returned 0 bytes".to_string());
                     }
@@ -1295,6 +1371,9 @@ async fn execute_parallel_segments(
     }));
 
     let mut in_flight: BTreeMap<usize, SegmentSpec> = BTreeMap::new();
+    let mut delayed_retries: BTreeMap<usize, (Instant, SegmentSpec)> = BTreeMap::new();
+    let mut retry_rounds: HashMap<usize, u32> = HashMap::new();
+    let mut rate_limit_cooldown_until: Option<Instant> = None;
     let mut join_set: JoinSet<Result<SegmentTaskOutcome, String>> = JoinSet::new();
     let mut skipped_files = HashSet::new();
     let mut not_found_count = 0usize;
@@ -1308,7 +1387,7 @@ async fn execute_parallel_segments(
     let mut saves_since_flush = 0usize;
     let start_ts = Instant::now();
 
-    while !pending_map.is_empty() || !in_flight.is_empty() {
+    while !pending_map.is_empty() || !delayed_retries.is_empty() || !in_flight.is_empty() {
         if cancel_flag.load(Ordering::Relaxed) {
             join_set.abort_all();
             flush_resume_meta(
@@ -1323,6 +1402,19 @@ async fn execute_parallel_segments(
             return Err("Cancelled by user".to_string());
         }
 
+        let now = Instant::now();
+        if !pause_flag.load(Ordering::Relaxed) && !delayed_retries.is_empty() {
+            let ready_indices: Vec<usize> = delayed_retries
+                .iter()
+                .filter_map(|(&idx, (ready_at, _))| (*ready_at <= now).then_some(idx))
+                .collect();
+            for idx in ready_indices {
+                if let Some((_, seg)) = delayed_retries.remove(&idx) {
+                    pending_map.insert(idx, seg);
+                }
+            }
+        }
+
         let target_conns = desired_connections.load(Ordering::SeqCst).clamp(1, 16);
         if target_conns != active_target_conns {
             active_target_conns = target_conns;
@@ -1333,8 +1425,15 @@ async fn execute_parallel_segments(
             }));
         }
 
+        let dispatch_cap = if rate_limit_cooldown_until.is_some_and(|until| now < until) {
+            (target_conns / 2).max(1)
+        } else {
+            rate_limit_cooldown_until = None;
+            target_conns
+        };
+
         if !pause_flag.load(Ordering::Relaxed) {
-            while in_flight.len() < target_conns && !pending_map.is_empty() {
+            while in_flight.len() < dispatch_cap && !pending_map.is_empty() {
                 let frontier_idx = in_flight
                     .keys()
                     .next()
@@ -1347,13 +1446,14 @@ async fn execute_parallel_segments(
                     break;
                 };
                 let within_lookahead = (next_seg.start_secs - frontier_start) <= PLAYBACK_LOOKAHEAD_SECS
-                    || next_idx < frontier_idx.saturating_add(target_conns)
+                    || next_idx < frontier_idx.saturating_add(dispatch_cap)
                     || in_flight.is_empty();
                 if !within_lookahead {
                     break;
                 }
 
                 let seg = pending_map.remove(&next_idx).unwrap();
+                let round_num = retry_rounds.get(&seg.index).copied().unwrap_or(0);
                 in_flight.insert(seg.index, seg.clone());
 
                 let c = client.clone();
@@ -1364,94 +1464,132 @@ async fn execute_parallel_segments(
 
                 join_set.spawn(async move {
                     let mut last_err = String::new();
-                    let mut downloaded_bytes: Option<Vec<u8>> = None;
-                    let mut is_not_found = false;
-                    let mut is_gone = false;
-                    for attempt in 0..3 {
+                    let in_worker_attempts = if round_num == 0 { 3 } else { 4 };
+                    for attempt in 0..in_worker_attempts {
                         if !wait_while_paused(&pause, &cancel).await {
                             return Err("Cancelled by user".to_string());
                         }
-                        match fetch_bytes_resilient(&c, &seg.url, &h, prefer_curl, seg.byte_range).await {
+                        let try_curl = prefer_curl || attempt >= 1 || round_num >= 1;
+                        match fetch_bytes_resilient(
+                            &c,
+                            &seg.url,
+                            &h,
+                            prefer_curl,
+                            try_curl,
+                            seg.byte_range,
+                        )
+                        .await
+                        {
                             Ok(b) => {
-                                downloaded_bytes = Some(b);
-                                is_not_found = false;
-                                is_gone = false;
-                                break;
+                                if strip_ts_wrappers {
+                                    match strip_disguised_image_wrapper(&b) {
+                                        Some(clean) if !clean.is_empty() => {
+                                            let sz = clean.len() as u64;
+                                            let crc = crc32_bytes(clean);
+                                            write_atomic_bytes(&out_path, clean)
+                                                .await
+                                                .map_err(|e| format!("seg {}: {e}", seg.index))?;
+                                            return Ok(SegmentTaskOutcome::Saved {
+                                                index: seg.index,
+                                                local_name: seg.local_name,
+                                                size: sz,
+                                                crc32: crc,
+                                            });
+                                        }
+                                        _ => {
+                                            last_err = format!(
+                                                "seg {}: empty/image-wrapper response ({} B)",
+                                                seg.index,
+                                                b.len()
+                                            );
+                                            if attempt + 1 < in_worker_attempts && b.len() > 256 {
+                                                tokio::time::sleep(Duration::from_millis(
+                                                    400 * (attempt as u64 + 1),
+                                                ))
+                                                .await;
+                                                continue;
+                                            }
+                                            if attempt == 0 && b.len() <= 256 {
+                                                tokio::time::sleep(Duration::from_millis(450)).await;
+                                                continue;
+                                            }
+                                            return Ok(SegmentTaskOutcome::SoftFail {
+                                                index: seg.index,
+                                                local_name: seg.local_name.clone(),
+                                                outcome: SkipOutcome::EmptyPlaceholder {
+                                                    raw_len: b.len(),
+                                                },
+                                                err: last_err,
+                                            });
+                                        }
+                                    }
+                                } else {
+                                    let sz = b.len() as u64;
+                                    let crc = crc32_bytes(&b);
+                                    write_atomic_bytes(&out_path, &b)
+                                        .await
+                                        .map_err(|e| format!("seg {}: {e}", seg.index))?;
+                                    return Ok(SegmentTaskOutcome::Saved {
+                                        index: seg.index,
+                                        local_name: seg.local_name,
+                                        size: sz,
+                                        crc32: crc,
+                                    });
+                                }
                             }
                             Err(FetchBytesError::Gone(e)) => {
-                                last_err = format!("seg {}: {e}", seg.index);
-                                is_gone = true;
-                                break;
+                                return Ok(SegmentTaskOutcome::Gone {
+                                    index: seg.index,
+                                    err: format!("seg {}: {e}", seg.index),
+                                });
                             }
                             Err(FetchBytesError::NotFound(e)) => {
                                 last_err = format!("seg {}: {e}", seg.index);
-                                is_not_found = true;
-                                if attempt >= 1 {
-                                    break;
+                                if attempt + 1 >= in_worker_attempts {
+                                    return Ok(SegmentTaskOutcome::SoftFail {
+                                        index: seg.index,
+                                        local_name: seg.local_name.clone(),
+                                        outcome: SkipOutcome::NotFound,
+                                        err: last_err,
+                                    });
                                 }
                             }
                             Err(FetchBytesError::Fatal(e)) => {
                                 last_err = format!("seg {}: {e}", seg.index);
-                                is_not_found = false;
-                                is_gone = false;
                             }
                         }
-                        tokio::time::sleep(Duration::from_millis(350 * (attempt + 1))).await;
+                        tokio::time::sleep(Duration::from_millis(450 * (attempt as u64 + 1))).await;
                     }
 
-                    let data = match downloaded_bytes {
-                        Some(d) => d,
-                        None if is_gone => {
-                            return Ok(SegmentTaskOutcome::Gone {
-                                index: seg.index,
-                                err: last_err,
-                            });
-                        }
-                        None if is_not_found => {
-                            return Ok(SegmentTaskOutcome::Skipped {
-                                index: seg.index,
-                                local_name: seg.local_name.clone(),
-                                outcome: SkipOutcome::NotFound,
-                            });
-                        }
-                        None => return Err(last_err),
-                    };
-
-                    let slice_to_write: &[u8] = if strip_ts_wrappers {
-                        match strip_disguised_image_wrapper(&data) {
-                            Some(clean) if !clean.is_empty() => clean,
-                            _ => {
-                                return Ok(SegmentTaskOutcome::Skipped {
-                                    index: seg.index,
-                                    local_name: seg.local_name.clone(),
-                                    outcome: SkipOutcome::EmptyPlaceholder,
-                                });
-                            }
-                        }
-                    } else {
-                        &data
-                    };
-
-                    let sz = slice_to_write.len() as u64;
-                    let crc = crc32_bytes(slice_to_write);
-                    write_atomic_bytes(&out_path, slice_to_write)
-                        .await
-                        .map_err(|e| format!("seg {}: {e}", seg.index))?;
-
-                    Ok(SegmentTaskOutcome::Saved {
+                    Ok(SegmentTaskOutcome::RetryableFatal {
                         index: seg.index,
-                        local_name: seg.local_name,
-                        size: sz,
-                        crc32: crc,
+                        err: last_err,
                     })
                 });
             }
         }
 
-        let joined_outcome = tokio::select! {
-            Some(res) = join_set.join_next(), if !in_flight.is_empty() => Some(res),
-            _ = rescale_notify.notified() => None,
-            _ = tokio::time::sleep(Duration::from_millis(500)), if in_flight.is_empty() => None,
+        let next_retry_sleep = if !pause_flag.load(Ordering::Relaxed) {
+            delayed_retries
+                .values()
+                .map(|(at, _)| *at)
+                .min()
+                .map(|at| at.saturating_duration_since(Instant::now()).max(Duration::from_millis(50)))
+        } else {
+            None
+        };
+
+        let joined_outcome = match next_retry_sleep {
+            Some(wait_dur) => tokio::select! {
+                Some(res) = join_set.join_next(), if !in_flight.is_empty() => Some(res),
+                _ = rescale_notify.notified() => None,
+                _ = tokio::time::sleep(wait_dur) => None,
+            },
+            None => tokio::select! {
+                Some(res) = join_set.join_next(), if !in_flight.is_empty() => Some(res),
+                _ = rescale_notify.notified() => None,
+                _ = tokio::time::sleep(Duration::from_millis(500)), if in_flight.is_empty() => None,
+            },
         };
 
         let Some(res) = joined_outcome else {
@@ -1466,6 +1604,7 @@ async fn execute_parallel_segments(
                 crc32,
             })) => {
                 in_flight.remove(&index);
+                retry_rounds.remove(&index);
                 segment_records.insert(local_name, SegmentRecord { size, crc32 });
                 done_count += 1;
                 session_bytes = session_bytes.saturating_add(size);
@@ -1496,12 +1635,60 @@ async fn execute_parallel_segments(
                     job.updated_at = Utc::now().to_rfc3339();
                 }));
             }
-            Ok(Ok(SegmentTaskOutcome::Skipped {
+            Ok(Ok(SegmentTaskOutcome::RetryableFatal { index, err })) => {
+                let Some(seg) = in_flight.remove(&index) else {
+                    continue;
+                };
+                let rounds_done = retry_rounds.get(&index).copied().unwrap_or(0);
+                if rounds_done < max_retry_rounds(SegmentFailKind::Fatal) {
+                    let delay_ms = segment_retry_delay_ms(rounds_done);
+                    retry_rounds.insert(index, rounds_done + 1);
+                    delayed_retries.insert(index, (Instant::now() + Duration::from_millis(delay_ms), seg));
+                    rate_limit_cooldown_until = Some(Instant::now() + Duration::from_secs(6));
+                } else {
+                    join_set.abort_all();
+                    flush_resume_meta(
+                        &meta_path,
+                        total_segs,
+                        seg_ext,
+                        is_encrypted,
+                        total_duration_ms,
+                        &segment_records,
+                    )
+                    .await;
+                    return Err(format!(
+                        "{err} (failed after {} retry rounds; {done_count}/{total_segs} saved)",
+                        rounds_done + 1
+                    ));
+                }
+            }
+            Ok(Ok(SegmentTaskOutcome::SoftFail {
                 index,
                 local_name,
                 outcome,
+                err: _err,
             })) => {
-                in_flight.remove(&index);
+                let Some(seg) = in_flight.remove(&index) else {
+                    continue;
+                };
+                let fail_kind = match outcome {
+                    SkipOutcome::NotFound => SegmentFailKind::NotFound,
+                    SkipOutcome::EmptyPlaceholder { raw_len } => {
+                        SegmentFailKind::EmptyPlaceholder { raw_len }
+                    }
+                };
+                let rounds_done = retry_rounds.get(&index).copied().unwrap_or(0);
+                if rounds_done < max_retry_rounds(fail_kind) {
+                    let delay_ms = segment_retry_delay_ms(rounds_done);
+                    retry_rounds.insert(index, rounds_done + 1);
+                    delayed_retries.insert(index, (Instant::now() + Duration::from_millis(delay_ms), seg));
+                    if matches!(fail_kind, SegmentFailKind::NotFound) {
+                        rate_limit_cooldown_until = Some(Instant::now() + Duration::from_secs(5));
+                    }
+                    continue;
+                }
+
+                retry_rounds.remove(&index);
                 skipped_files.insert(local_name);
                 skipped_count += 1;
                 if matches!(outcome, SkipOutcome::NotFound) {
@@ -1518,7 +1705,7 @@ async fn execute_parallel_segments(
                         )
                         .await;
                         return Err(format!(
-                            "Too many HTTP 404 segments ({not_found_count} / {total_segs})"
+                            "Too many HTTP 404 segments ({not_found_count} / {total_segs} persistent after retries)"
                         ));
                     }
                 }
@@ -1999,6 +2186,16 @@ mod tests {
         let mut decoy = b"\x89PNG\r\n\x1a\n".to_vec();
         decoy.resize(120, 0x00);
         assert!(strip_disguised_image_wrapper(&decoy).is_none());
+    }
+
+    #[test]
+    fn test_retry_budgets_and_backoff() {
+        assert_eq!(max_retry_rounds(SegmentFailKind::Fatal), 8);
+        assert_eq!(max_retry_rounds(SegmentFailKind::NotFound), 6);
+        assert_eq!(max_retry_rounds(SegmentFailKind::EmptyPlaceholder { raw_len: 70 }), 2);
+        assert_eq!(max_retry_rounds(SegmentFailKind::EmptyPlaceholder { raw_len: 1024 }), 4);
+        assert!(segment_retry_delay_ms(0) < segment_retry_delay_ms(3));
+        assert!(segment_retry_delay_ms(3) <= segment_retry_delay_ms(7));
     }
 
     #[test]
