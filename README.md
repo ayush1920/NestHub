@@ -26,8 +26,8 @@
   - Enforces exact uncompressed HTTP `Content-Length` and HTTP `Range` byte bounds, re-checks cached segments with `CRC32` during resume, runs a pre-merge `0..N` audit before muxing, validates output tracks and duration via `ffprobe`, and records final `CRC32` + `SHA-256` checksums on every completed download.
 - **Real-Time Dark Dashboard & Media Library**
   - Live Server-Sent Events (`/api/events`) updating Active Transfers, Throughput, Storage, and Segment Health every 2 seconds, plus inline `<video>` streaming with HTTP `206 Partial Content` range seeking and separate **Remove** (queue list only) vs **Delete File** actions.
-- **Browser Userscript Companion**
-  - Bundled at [`userscript/nesthub-hls.user.js`](./userscript/nesthub-hls.user.js) (served at `/api/userscript`), supporting automatic `.m3u8` / `.mp4` detection across pages & iframes, extension filter tabs, ad URL filtering, quality & size inspection, and `1x–16x` queuing to `http://127.0.0.1:8090`.
+- **Content-Based Detection, Health Probing & Popup-Shielded Userscript**
+  - Detects `#EXTM3U` playlists and container magic (`ftyp`/MP4, WebM, MPEG-TS, PNG-wrapped TS) by actual response content (even when disguised as `.txt` playlists or `.woff2` segments), samples segment health (`healthy` / `degraded` / `broken`) during inspection, and includes an upgraded browser userscript at [`userscript/nesthub-hls.user.js`](./userscript/nesthub-hls.user.js) (served at `/api/userscript`) featuring generic content probing, **Smart Filtering** (auto-hiding broken/decoy mirrors & `<2 MB` preview clips), and an anti-popup/overlay **Shield** so Play/Pause clicks work cleanly.
 - **Security Built In**
   - HMAC-SHA256 `HttpOnly` session cookies and Bearer tokens, stretched salted SHA-256 credential storage, SSRF protection blocking loopback/private/reserved IPs across redirects, header sanitization, and automatic `curl` fallback when origins block rustls TLS fingerprints.
 

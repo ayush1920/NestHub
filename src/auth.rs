@@ -22,6 +22,7 @@ type HmacSha256 = Hmac<Sha256>;
 
 pub const SESSION_COOKIE_NAME: &str = "nesthub_session";
 pub const SESSION_TTL_SECS: i64 = 30 * 24 * 3600;
+pub const FILE_LINK_TTL_SECS: i64 = 7 * 24 * 3600;
 const CREDENTIALS_FILE: &str = "credentials.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -193,6 +194,29 @@ impl AuthManager {
             return None;
         }
         Some(claims)
+    }
+
+    pub fn sign_file_link(&self, rel_path: &str, ttl_secs: i64) -> (i64, String) {
+        let exp = Utc::now().timestamp() + ttl_secs.max(60);
+        let msg = format!("file-dl:v1\n{exp}\n{rel_path}");
+        let mut mac = HmacSha256::new_from_slice(&self.secret).expect("hmac key");
+        mac.update(msg.as_bytes());
+        (exp, hex::encode(mac.finalize().into_bytes()))
+    }
+
+    pub fn verify_file_signature(&self, rel_path: &str, exp: i64, sig_hex: &str) -> bool {
+        if exp < Utc::now().timestamp() {
+            return false;
+        }
+        let Ok(sig_bytes) = hex::decode(sig_hex.trim()) else {
+            return false;
+        };
+        let msg = format!("file-dl:v1\n{exp}\n{rel_path}");
+        let Ok(mut mac) = HmacSha256::new_from_slice(&self.secret) else {
+            return false;
+        };
+        mac.update(msg.as_bytes());
+        mac.verify_slice(&sig_bytes).is_ok()
     }
 }
 

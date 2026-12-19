@@ -1,20 +1,35 @@
 mod aria2;
 mod auth;
+mod fs_ops;
 mod hls;
 mod models;
 mod ssrf;
+mod thumbnails;
 
-use crate::aria2::{purge_existing_aria2_target, run_aria2_download};
-use crate::auth::{AuthManager, AuthUser, HasAuth, SESSION_COOKIE_NAME, SESSION_TTL_SECS};
+use crate::aria2::{
+    aria2_add_uris, aria2_control, aria2_snapshot, forward_jsonrpc_raw, purge_existing_aria2_target,
+    run_aria2_download, unique_filename,
+};
+use crate::auth::{
+    AuthManager, AuthUser, HasAuth, FILE_LINK_TTL_SECS, SESSION_COOKIE_NAME, SESSION_TTL_SECS,
+};
+use crate::fs_ops::{
+    detect_mime_type, list_directory, render_ariang_html, resolve_safe_rel_path,
+    validate_single_entry_name,
+};
 use crate::hls::{inspect_media_url, looks_like_hls, run_ffmpeg_direct, run_parallel_hls_or_fallback};
 use crate::models::{
     AppConfig, CreateDownloadRequest, DownloadJob, DownloadMode, DownloadOutcome, InspectRequest,
     JobStatus, ResumeDownloadRequest, UpdateConnectionsRequest,
 };
-use crate::ssrf::validate_public_url;
+use crate::ssrf::{derive_name_from_url, is_generic_placeholder_name, validate_public_url};
+use crate::thumbnails::{
+    is_valid_thumb_asset, is_valid_thumb_key, is_video_rel_path, ThumbnailManager,
+    SPRITE_FILENAME, VTT_FILENAME,
+};
 use axum::{
-    extract::{Path as AxumPath, Query, State},
-    http::{header, HeaderMap, StatusCode},
+    extract::{DefaultBodyLimit, OriginalUri, Path as AxumPath, Query, Request, State},
+    http::{header, HeaderMap, Method, StatusCode},
     response::{
         sse::{Event, KeepAlive, Sse},
         Html, IntoResponse, Redirect, Response,
@@ -23,14 +38,17 @@ use axum::{
     Json, Router,
 };
 use chrono::Utc;
-use futures::stream::{self, Stream};
+use futures::{
+    stream::{self, Stream},
+    TryStreamExt,
+};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, VecDeque},
     convert::Infallible,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc,
@@ -42,7 +60,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncSeekExt, SeekFrom},
     sync::{broadcast, mpsc, Mutex, Notify, RwLock},
 };
-use tokio_util::io::ReaderStream;
+use tokio_util::io::{ReaderStream, StreamReader};
 
 const LOGIN_HTML: &str = include_str!("../static/login.html");
 const INDEX_HTML: &str = include_str!("../static/index.html");
@@ -67,6 +85,7 @@ struct JobControl {
 struct AppState {
     config: AppConfig,
     auth: Arc<AuthManager>,
+    thumbs: ThumbnailManager,
     client: Client,
     jobs: Arc<RwLock<Vec<DownloadJob>>>,
     controls: Arc<RwLock<HashMap<String, JobControl>>>,
@@ -90,11 +109,57 @@ struct LoginBody {
 #[derive(Deserialize)]
 struct FileDownloadQuery {
     dl: Option<u8>,
+    exp: Option<i64>,
+    sig: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct DeleteJobQuery {
     delete_file: Option<bool>,
+}
+
+#[derive(Deserialize, Default)]
+struct LoginPageQuery {
+    next: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct FsPathQuery {
+    path: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct FsMkdirBody {
+    path: Option<String>,
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct FsRenameBody {
+    path: String,
+    new_name: Option<String>,
+    dest_dir: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct FsUploadQuery {
+    path: Option<String>,
+    filename: String,
+}
+
+#[derive(Deserialize)]
+struct Aria2AddBody {
+    urls: Vec<String>,
+    filename: Option<String>,
+    dir: Option<String>,
+    connections: Option<usize>,
+    headers: Option<HashMap<String, String>>,
+}
+
+#[derive(Deserialize)]
+struct Aria2ActionBody {
+    gid: Option<String>,
+    action: String,
 }
 
 #[tokio::main]
@@ -152,7 +217,7 @@ async fn main() {
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(120))
-        .pool_max_idle_per_host(16)
+        .pool_max_idle_per_host(32)
         .build()
         .expect("build reqwest client");
 
@@ -200,9 +265,17 @@ async fn main() {
         });
     }
     let operator_name = auth.username().to_string();
+    let thumbs = ThumbnailManager::new(&config.data_dir, &config.download_dir);
+    {
+        let t_prune = thumbs.clone();
+        tokio::spawn(async move {
+            t_prune.prune_orphans().await;
+        });
+    }
     let state = AppState {
         config: config.clone(),
         auth,
+        thumbs,
         client,
         jobs: Arc::new(RwLock::new(loaded_jobs)),
         controls: Arc::new(RwLock::new(HashMap::new())),
@@ -231,6 +304,13 @@ async fn main() {
 
     let app = Router::new()
         .route("/", get(serve_dashboard))
+        .route("/files", get(|| async { Redirect::permanent("/files/") }))
+        .route("/files/", get(serve_dashboard))
+        .route("/files/{*rest}", get(serve_dashboard))
+        .route("/ariang", get(|| async { Redirect::permanent("/ariang/") }))
+        .route("/ariang/", get(serve_dashboard))
+        .route("/downloader", get(|| async { Redirect::permanent("/downloader/") }))
+        .route("/downloader/", get(serve_downloader))
         .route("/login", get(serve_login))
         .route("/api/login", post(api_login))
         .route("/api/logout", post(api_logout))
@@ -246,7 +326,21 @@ async fn main() {
         .route("/api/downloads/{id}/connections", post(api_update_connections))
         .route("/api/downloads/{id}", delete(api_delete_download))
         .route("/api/events", get(api_sse_events))
-        .route("/api/files/{name}", get(api_serve_file).delete(api_delete_file))
+        .route("/api/fs", get(api_fs_list).delete(api_fs_delete))
+        .route("/api/fs/mkdir", post(api_fs_mkdir))
+        .route("/api/fs/rename", post(api_fs_rename))
+        .route(
+            "/api/fs/upload",
+            post(api_fs_upload).layer(DefaultBodyLimit::disable()),
+        )
+        .route("/api/aria2/status", get(api_aria2_status))
+        .route("/api/aria2/add", post(api_aria2_add))
+        .route("/api/aria2/action", post(api_aria2_action))
+        .route("/api/aria2/rpc", post(api_aria2_jsonrpc))
+        .route("/jsonrpc", post(api_aria2_jsonrpc))
+        .route("/api/files/{*name}", get(api_serve_file).delete(api_delete_file))
+        .route("/api/thumbs/{*path}", get(api_thumbs_status))
+        .route("/api/thumb-asset/{key}/{asset}", get(api_serve_thumb_asset))
         .route("/api/userscript", get(api_serve_userscript))
         .route("/api/vpn/status", get(api_vpn_status))
         .route("/api/vpn/config", get(api_vpn_config))
@@ -283,33 +377,110 @@ fn broadcast_state(state: &AppState, job: &DownloadJob) {
     }
 }
 
-async fn serve_login(headers: HeaderMap, State(state): State<AppState>) -> Response {
+fn has_valid_session_auth(headers: &HeaderMap, auth: &AuthManager) -> bool {
+    if let Some(auth_val) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    {
+        if let Some(bearer) = auth_val
+            .strip_prefix("Bearer ")
+            .or_else(|| auth_val.strip_prefix("bearer "))
+        {
+            let trimmed = bearer.trim();
+            if !trimmed.is_empty() && auth.verify_token(trimmed).is_some() {
+                return true;
+            }
+        }
+    }
+    has_valid_session_cookie(headers, auth)
+}
+
+fn has_valid_session_cookie(headers: &HeaderMap, auth: &AuthManager) -> bool {
     if let Some(cookie_hdr) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
         for part in cookie_hdr.split(';') {
             if let Some((k, v)) = part.trim().split_once('=') {
-                if k.trim() == SESSION_COOKIE_NAME && state.auth.verify_token(v.trim()).is_some() {
-                    return Redirect::to("/").into_response();
+                if k.trim() == SESSION_COOKIE_NAME && auth.verify_token(v.trim()).is_some() {
+                    return true;
                 }
             }
         }
+    }
+    false
+}
+
+fn redirect_to_login_with_next(uri: &OriginalUri) -> Response {
+    let target = uri.0.path_and_query().map(|pq| pq.as_str()).unwrap_or("/");
+    if target.is_empty() || target == "/" {
+        return Redirect::to("/login").into_response();
+    }
+    Redirect::to(&format!("/login?next={}", rfc5987_encode(target))).into_response()
+}
+
+async fn serve_login(
+    headers: HeaderMap,
+    Query(q): Query<LoginPageQuery>,
+    State(state): State<AppState>,
+) -> Response {
+    if has_valid_session_cookie(&headers, &state.auth) {
+        let next = q
+            .next
+            .as_deref()
+            .filter(|s| s.starts_with('/') && !s.starts_with("//"))
+            .unwrap_or("/");
+        return Redirect::to(next).into_response();
     }
     Html(LOGIN_HTML).into_response()
 }
 
-async fn serve_dashboard(headers: HeaderMap, State(state): State<AppState>) -> Response {
-    let mut parts_ok = false;
-    if let Some(cookie_hdr) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
-        for part in cookie_hdr.split(';') {
-            if let Some((k, v)) = part.trim().split_once('=') {
-                if k.trim() == SESSION_COOKIE_NAME && state.auth.verify_token(v.trim()).is_some() {
-                    parts_ok = true;
-                    break;
-                }
-            }
-        }
+async fn serve_dashboard(
+    headers: HeaderMap,
+    uri: OriginalUri,
+    State(state): State<AppState>,
+) -> Response {
+    if !has_valid_session_cookie(&headers, &state.auth) {
+        return redirect_to_login_with_next(&uri);
     }
-    if !parts_ok {
-        return Redirect::to("/login").into_response();
+    Html(INDEX_HTML).into_response()
+}
+
+async fn serve_downloader(
+    headers: HeaderMap,
+    uri: OriginalUri,
+    State(state): State<AppState>,
+) -> Response {
+    if !has_valid_session_cookie(&headers, &state.auth) {
+        return redirect_to_login_with_next(&uri);
+    }
+    let candidate_paths = [
+        std::env::var("ARIANG_HTML_PATH").ok(),
+        Some("/var/www/ariang/index.html".to_string()),
+        Some("/var/www/downloader/index.html".to_string()),
+    ];
+    for maybe_path in candidate_paths.into_iter().flatten() {
+        if let Ok(raw_html) = tokio::fs::read_to_string(&maybe_path).await {
+            let proto = headers
+                .get("x-forwarded-proto")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("http");
+            let host_hdr = headers
+                .get(header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("localhost");
+            let (host_only, explicit_port) = match host_hdr.rsplit_once(':') {
+                Some((h, p)) if !h.contains(']') && p.chars().all(|c| c.is_ascii_digit()) => {
+                    (h, Some(p))
+                }
+                _ => (host_hdr, None),
+            };
+            let port = explicit_port.unwrap_or_else(|| {
+                if proto.eq_ignore_ascii_case("https") {
+                    "443"
+                } else {
+                    "80"
+                }
+            });
+            return Html(render_ariang_html(&raw_html, proto, host_only, port)).into_response();
+        }
     }
     Html(INDEX_HTML).into_response()
 }
@@ -750,6 +921,15 @@ async fn api_get_stats(_user: AuthUser, State(state): State<AppState>) -> impl I
 async fn api_list_downloads(_user: AuthUser, State(state): State<AppState>) -> impl IntoResponse {
     let jobs = state.jobs.read().await.clone();
     let mut disk_files = Vec::new();
+    let mut file_sigs: HashMap<String, Value> = HashMap::new();
+    for j in &jobs {
+        if let Some(ref out_file) = j.output_file {
+            if !out_file.is_empty() && !file_sigs.contains_key(out_file) {
+                let (exp, sig) = state.auth.sign_file_link(out_file, FILE_LINK_TTL_SECS);
+                file_sigs.insert(out_file.clone(), json!({ "exp": exp, "sig": sig }));
+            }
+        }
+    }
     if let Ok(mut entries) = tokio::fs::read_dir(&state.config.download_dir).await {
         while let Ok(Some(entry)) = entries.next_entry().await {
             if let Ok(meta) = entry.metadata().await {
@@ -760,10 +940,14 @@ async fn api_list_downloads(_user: AuthUser, State(state): State<AppState>) -> i
                         .ok()
                         .map(|t| chrono::DateTime::<Utc>::from(t).to_rfc3339())
                         .unwrap_or_default();
+                    let (exp, sig) = state.auth.sign_file_link(&name, FILE_LINK_TTL_SECS);
+                    file_sigs.insert(name.clone(), json!({ "exp": exp, "sig": sig }));
                     disk_files.push(json!({
                         "name": name,
                         "size": meta.len(),
-                        "modified_at": modified
+                        "modified_at": modified,
+                        "exp": exp,
+                        "sig": sig
                     }));
                 }
             }
@@ -776,13 +960,13 @@ async fn api_list_downloads(_user: AuthUser, State(state): State<AppState>) -> i
             .cmp(a["modified_at"].as_str().unwrap_or(""))
     });
     let stats = collect_stats_snapshot(&state).await;
-    Json(json!({"jobs": jobs, "files": disk_files, "stats": stats}))
+    Json(json!({"jobs": jobs, "files": disk_files, "file_sigs": file_sigs, "stats": stats}))
 }
 
 async fn enqueue_download_job(state: &AppState, body: CreateDownloadRequest) -> Result<DownloadJob, String> {
     validate_public_url(&body.url).await?;
 
-    let connections = body.connections.unwrap_or(8).clamp(1, 16);
+    let connections = body.connections.unwrap_or(8).clamp(1, 32);
     let now = Utc::now().to_rfc3339();
     let id = format!(
         "job_{}_{}",
@@ -790,29 +974,25 @@ async fn enqueue_download_job(state: &AppState, body: CreateDownloadRequest) -> 
         state.jobs.read().await.len() + 1
     );
 
-    let title = body
+    let requested_name = body
         .filename
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_else(|| {
-            url::Url::parse(&body.url)
-                .ok()
-                .and_then(|u| {
-                    u.path_segments()
-                        .and_then(|mut s| s.next_back())
-                        .map(ToString::to_string)
-                })
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "video".to_string())
-        });
+        .map(ToString::to_string);
+    let url_derived_name = derive_name_from_url(&body.url);
+    let title = match requested_name {
+        Some(ref name) if !is_generic_placeholder_name(name) => name.clone(),
+        other => url_derived_name
+            .or(other)
+            .unwrap_or_else(|| "video".to_string()),
+    };
 
     let job = DownloadJob {
         id: id.clone(),
         url: body.url.clone(),
         title: title.clone(),
-        filename: body.filename.clone().unwrap_or_else(|| title.clone()),
+        filename: title.clone(),
         mode: body.mode.clone(),
         resolved_mode: format!("{:?}", body.mode).to_lowercase(),
         status: JobStatus::Queued,
@@ -971,7 +1151,7 @@ async fn restart_existing_job(
         j.error = None;
         j.speed_bps = 0;
         j.updated_at = Utc::now().to_rfc3339();
-        let connections = j.connections.clamp(1, 16);
+        let connections = j.connections.clamp(1, 32);
         conns_atomic.store(connections, Ordering::Relaxed);
         controls.insert(
             id.clone(),
@@ -987,7 +1167,7 @@ async fn restart_existing_job(
     persist_jobs(state).await;
     broadcast_state(state, &job);
 
-    let connections = job.connections.clamp(1, 16);
+    let connections = job.connections.clamp(1, 32);
     let req = CreateDownloadRequest {
         url: job.url.clone(),
         filename: if job.filename.trim().is_empty() {
@@ -1268,6 +1448,7 @@ async fn execute_job(
                 Ok(done) => {
                     j.status = JobStatus::Completed;
                     j.progress_pct = 100.0;
+                    state.thumbs.spawn_ensure(done.file_name.clone());
                     j.output_file = Some(done.file_name);
                     j.output_size = Some(done.file_size);
                     j.crc32 = done.crc32;
@@ -1314,7 +1495,7 @@ async fn api_update_connections(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<UpdateConnectionsRequest>,
 ) -> Response {
-    let new_conns = body.connections.clamp(1, 16);
+    let new_conns = body.connections.clamp(1, 32);
     let ctrl = state.controls.read().await.get(&id).cloned();
 
     let updated = {
@@ -1472,12 +1653,13 @@ async fn api_delete_download(
         if q.delete_file.unwrap_or(false) {
             if let Some(fname) = job.output_file {
                 if !fname.contains('/') && !fname.contains('\\') && !fname.contains("..") {
-                    if tokio::fs::remove_file(state.config.download_dir.join(fname))
+                    if tokio::fs::remove_file(state.config.download_dir.join(&fname))
                         .await
                         .is_ok()
                     {
                         file_deleted = true;
                     }
+                    state.thumbs.cleanup_for_rel(&fname).await;
                 }
             }
         }
@@ -1494,19 +1676,58 @@ async fn api_delete_download(
     (StatusCode::NOT_FOUND, Json(json!({"error": "Job not found"}))).into_response()
 }
 
+async fn sync_jobs_after_fs_change(state: &AppState, old_rel: &str, new_rel: Option<String>) {
+    let mut updated_jobs = Vec::new();
+    {
+        let mut jobs = state.jobs.write().await;
+        let now = Utc::now().to_rfc3339();
+        for j in jobs.iter_mut() {
+            let matches_exact = j.output_file.as_deref() == Some(old_rel);
+            let matches_prefix = j
+                .output_file
+                .as_deref()
+                .is_some_and(|of| !old_rel.is_empty() && of.starts_with(&format!("{old_rel}/")));
+            if matches_exact || matches_prefix {
+                j.output_file = match (&new_rel, matches_exact, j.output_file.as_deref()) {
+                    (Some(nr), true, _) => Some(nr.clone()),
+                    (Some(nr), false, Some(cur)) => Some(format!("{nr}{}", &cur[old_rel.len()..])),
+                    _ => None,
+                };
+                if j.output_file.is_none() {
+                    j.output_size = None;
+                }
+                j.updated_at = now.clone();
+                updated_jobs.push(j.clone());
+            }
+        }
+    }
+    if !updated_jobs.is_empty() {
+        persist_jobs(state).await;
+        for j in updated_jobs {
+            broadcast_state(state, &j);
+        }
+    }
+    let _ = state
+        .events_tx
+        .send(json!({"type": "files_changed"}).to_string());
+}
+
 async fn api_delete_file(
     _user: AuthUser,
     State(state): State<AppState>,
     AxumPath(name): AxumPath<String>,
 ) -> Response {
-    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "Invalid filename"})),
-        )
-            .into_response();
-    }
-    let path: PathBuf = state.config.download_dir.join(&name);
+    let (path, rel_clean) = match resolve_safe_rel_path(&state.config.download_dir, &name, true) {
+        Ok(res) if !res.1.is_empty() => res,
+        Ok(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "Invalid filename"})),
+            )
+                .into_response()
+        }
+        Err((st, msg)) => return (st, Json(json!({"error": msg}))).into_response(),
+    };
     match tokio::fs::metadata(&path).await {
         Ok(m) if m.is_file() => {}
         _ => {
@@ -1525,29 +1746,379 @@ async fn api_delete_file(
             .into_response();
     }
 
-    let mut updated_jobs = Vec::new();
-    {
-        let mut jobs = state.jobs.write().await;
-        let now = Utc::now().to_rfc3339();
-        for j in jobs.iter_mut() {
-            if j.output_file.as_deref() == Some(name.as_str()) {
-                j.output_file = None;
-                j.output_size = None;
-                j.updated_at = now.clone();
-                updated_jobs.push(j.clone());
-            }
+    state.thumbs.cleanup_for_rel(&rel_clean).await;
+    sync_jobs_after_fs_change(&state, &rel_clean, None).await;
+    Json(json!({"ok": true, "deleted_file": rel_clean})).into_response()
+}
+
+async fn api_fs_list(
+    _user: AuthUser,
+    State(state): State<AppState>,
+    Query(q): Query<FsPathQuery>,
+) -> Response {
+    let rel = q.path.as_deref().unwrap_or("");
+    match list_directory(&state.config.download_dir, rel).await {
+        Ok((cur_path, parent, breadcrumbs, items)) => {
+            let total_files = items.iter().filter(|x| !x.is_dir).count();
+            let total_dirs = items.iter().filter(|x| x.is_dir).count();
+            let folder_bytes: u64 = items.iter().map(|x| x.size).sum();
+            let (disk_total, disk_used, disk_free) =
+                disk_space_for(&state.config.download_dir).await;
+            let items_json: Vec<Value> = items
+                .into_iter()
+                .map(|it| {
+                    let mut v = serde_json::to_value(&it).unwrap_or(Value::Null);
+                    if !it.is_dir {
+                        let (exp, sig) = state.auth.sign_file_link(&it.path, FILE_LINK_TTL_SECS);
+                        if let Some(obj) = v.as_object_mut() {
+                            obj.insert("exp".to_string(), json!(exp));
+                            obj.insert("sig".to_string(), json!(sig));
+                        }
+                    }
+                    v
+                })
+                .collect();
+            Json(json!({
+                "path": cur_path,
+                "parent": parent,
+                "breadcrumbs": breadcrumbs,
+                "items": items_json,
+                "summary": {
+                    "dirs": total_dirs,
+                    "files": total_files,
+                    "folder_bytes": folder_bytes,
+                    "disk_total_bytes": disk_total,
+                    "disk_used_bytes": disk_used,
+                    "disk_free_bytes": disk_free
+                }
+            }))
+            .into_response()
         }
+        Err((st, msg)) => (st, Json(json!({"error": msg}))).into_response(),
     }
-    if !updated_jobs.is_empty() {
-        persist_jobs(&state).await;
-        for j in updated_jobs {
-            broadcast_state(&state, &j);
+}
+
+async fn api_fs_mkdir(
+    _user: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<FsMkdirBody>,
+) -> Response {
+    let dir_name = match validate_single_entry_name(&body.name) {
+        Ok(n) => n,
+        Err((st, msg)) => return (st, Json(json!({"error": msg}))).into_response(),
+    };
+    let parent_rel = body.path.as_deref().unwrap_or("");
+    let (parent_abs, parent_clean) =
+        match resolve_safe_rel_path(&state.config.download_dir, parent_rel, true) {
+            Ok(res) => res,
+            Err((st, msg)) => return (st, Json(json!({"error": msg}))).into_response(),
+        };
+    let target = parent_abs.join(&dir_name);
+    if target.exists() {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({"error": "A file or folder with that name already exists"})),
+        )
+            .into_response();
+    }
+    if let Err(e) = tokio::fs::create_dir(&target).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": format!("Failed to create folder: {e}")})),
+        )
+            .into_response();
+    }
+    let rel_created = if parent_clean.is_empty() {
+        dir_name
+    } else {
+        format!("{parent_clean}/{dir_name}")
+    };
+    let _ = state
+        .events_tx
+        .send(json!({"type": "files_changed"}).to_string());
+    Json(json!({"ok": true, "path": rel_created})).into_response()
+}
+
+async fn api_fs_rename(
+    _user: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<FsRenameBody>,
+) -> Response {
+    let (src_abs, src_clean) = match resolve_safe_rel_path(&state.config.download_dir, &body.path, true) {
+        Ok(res) if !res.1.is_empty() => res,
+        Ok(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "Cannot rename download root"})),
+            )
+                .into_response()
         }
+        Err((st, msg)) => return (st, Json(json!({"error": msg}))).into_response(),
+    };
+
+    let current_name = src_abs
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_string();
+    let target_name = match body.new_name.as_deref() {
+        Some(raw) => match validate_single_entry_name(raw) {
+            Ok(n) => n,
+            Err((st, msg)) => return (st, Json(json!({"error": msg}))).into_response(),
+        },
+        None => current_name,
+    };
+
+    let dest_parent_rel = match body.dest_dir.as_deref() {
+        Some(d) => d,
+        None => src_clean.rsplit_once('/').map(|(p, _)| p).unwrap_or(""),
+    };
+    let (dest_parent_abs, dest_parent_clean) =
+        match resolve_safe_rel_path(&state.config.download_dir, dest_parent_rel, true) {
+            Ok(res) => res,
+            Err((st, msg)) => return (st, Json(json!({"error": msg}))).into_response(),
+        };
+    let dest_abs = dest_parent_abs.join(&target_name);
+    if dest_abs == src_abs {
+        return Json(json!({"ok": true, "path": src_clean})).into_response();
+    }
+    if dest_abs.exists() {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({"error": "Target file or folder already exists"})),
+        )
+            .into_response();
+    }
+    if src_abs.is_dir() && dest_parent_abs.starts_with(&src_abs) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "Cannot move a folder inside itself"})),
+        )
+            .into_response();
+    }
+    if let Err(e) = tokio::fs::rename(&src_abs, &dest_abs).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": format!("Rename/move failed: {e}")})),
+        )
+            .into_response();
+    }
+    let new_rel = if dest_parent_clean.is_empty() {
+        target_name
+    } else {
+        format!("{dest_parent_clean}/{target_name}")
+    };
+    state.thumbs.move_for_rename(&src_clean, &new_rel).await;
+    sync_jobs_after_fs_change(&state, &src_clean, Some(new_rel.clone())).await;
+    Json(json!({"ok": true, "path": new_rel})).into_response()
+}
+
+async fn api_fs_delete(
+    _user: AuthUser,
+    State(state): State<AppState>,
+    Query(q): Query<FsPathQuery>,
+) -> Response {
+    let rel = q.path.as_deref().unwrap_or("");
+    let (target_abs, rel_clean) = match resolve_safe_rel_path(&state.config.download_dir, rel, true) {
+        Ok(res) if !res.1.is_empty() => res,
+        Ok(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "Cannot delete root folder"})),
+            )
+                .into_response()
+        }
+        Err((st, msg)) => return (st, Json(json!({"error": msg}))).into_response(),
+    };
+    let meta = match tokio::fs::metadata(&target_abs).await {
+        Ok(m) => m,
+        Err(_) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": "Path not found"})),
+            )
+                .into_response()
+        }
+    };
+    let res = if meta.is_dir() {
+        tokio::fs::remove_dir_all(&target_abs).await
+    } else {
+        tokio::fs::remove_file(&target_abs).await
+    };
+    if let Err(e) = res {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": format!("Delete failed: {e}")})),
+        )
+            .into_response();
+    }
+    state.thumbs.cleanup_for_prefix(&rel_clean).await;
+    sync_jobs_after_fs_change(&state, &rel_clean, None).await;
+    Json(json!({"ok": true, "deleted": rel_clean, "is_dir": meta.is_dir()})).into_response()
+}
+
+async fn api_fs_upload(
+    _user: AuthUser,
+    State(state): State<AppState>,
+    Query(q): Query<FsUploadQuery>,
+    req: Request,
+) -> Response {
+    let clean_name = match validate_single_entry_name(&q.filename) {
+        Ok(n) => n,
+        Err((st, msg)) => return (st, Json(json!({"error": msg}))).into_response(),
+    };
+    let dir_rel = q.path.as_deref().unwrap_or("");
+    let (dir_abs, dir_clean) =
+        match resolve_safe_rel_path(&state.config.download_dir, dir_rel, true) {
+            Ok(res) => res,
+            Err((st, msg)) => return (st, Json(json!({"error": msg}))).into_response(),
+        };
+    let final_name = unique_filename(&dir_abs, &clean_name);
+    let final_path = dir_abs.join(&final_name);
+    let part_path = dir_abs.join(format!(
+        ".{}.part_{}",
+        final_name,
+        Utc::now().timestamp_millis()
+    ));
+
+    let mut out_file = match tokio::fs::File::create(&part_path).await {
+        Ok(f) => f,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": format!("Create file failed: {e}")})),
+            )
+                .into_response()
+        }
+    };
+    let stream = req
+        .into_body()
+        .into_data_stream()
+        .map_err(std::io::Error::other);
+    let mut reader = StreamReader::new(stream);
+    let written = match tokio::io::copy(&mut reader, &mut out_file).await {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&part_path).await;
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": format!("Upload stream failed: {e}")})),
+            )
+                .into_response();
+        }
+    };
+    if tokio::fs::rename(&part_path, &final_path).await.is_err() {
+        let _ = tokio::fs::remove_file(&part_path).await;
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": "Failed committing uploaded file"})),
+        )
+            .into_response();
+    }
+    let rel_saved = if dir_clean.is_empty() {
+        final_name.clone()
+    } else {
+        format!("{dir_clean}/{final_name}")
+    };
+    state.thumbs.cleanup_for_rel(&rel_saved).await;
+    if is_video_rel_path(&rel_saved) {
+        state.thumbs.spawn_ensure(rel_saved.clone());
     }
     let _ = state
         .events_tx
         .send(json!({"type": "files_changed"}).to_string());
-    Json(json!({"ok": true, "deleted_file": name})).into_response()
+    Json(json!({"ok": true, "path": rel_saved, "name": final_name, "size": written}))
+        .into_response()
+}
+
+async fn api_aria2_status(_user: AuthUser, State(state): State<AppState>) -> impl IntoResponse {
+    Json(
+        aria2_snapshot(
+            &state.client,
+            &state.config.aria2_rpc_url,
+            &state.config.aria2_rpc_secret,
+        )
+        .await,
+    )
+}
+
+async fn api_aria2_add(
+    _user: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<Aria2AddBody>,
+) -> Response {
+    let dir_rel = body.dir.as_deref().unwrap_or("");
+    let (target_dir, _) = match resolve_safe_rel_path(&state.config.download_dir, dir_rel, true) {
+        Ok(res) => res,
+        Err((st, msg)) => return (st, Json(json!({"error": msg}))).into_response(),
+    };
+    match aria2_add_uris(
+        &state.client,
+        &state.config.aria2_rpc_url,
+        &state.config.aria2_rpc_secret,
+        &target_dir,
+        body.urls,
+        body.filename,
+        body.connections.unwrap_or(8),
+        body.headers,
+    )
+    .await
+    {
+        Ok(gid) => Json(json!({"ok": true, "gid": gid})).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+async fn api_aria2_action(
+    _user: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<Aria2ActionBody>,
+) -> Response {
+    match aria2_control(
+        &state.client,
+        &state.config.aria2_rpc_url,
+        &state.config.aria2_rpc_secret,
+        body.action.trim(),
+        body.gid.as_deref(),
+    )
+    .await
+    {
+        Ok(res) => {
+            if matches!(body.action.trim(), "remove" | "purge") {
+                let _ = state
+                    .events_tx
+                    .send(json!({"type": "files_changed"}).to_string());
+            }
+            Json(json!({"ok": true, "result": res["result"]})).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+async fn api_aria2_jsonrpc(
+    _user: AuthUser,
+    State(state): State<AppState>,
+    Json(payload): Json<Value>,
+) -> Response {
+    match forward_jsonrpc_raw(
+        &state.client,
+        &state.config.aria2_rpc_url,
+        &state.config.aria2_rpc_secret,
+        payload,
+    )
+    .await
+    {
+        Ok(val) => Json(val).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": { "code": -32000, "message": e }
+            })),
+        )
+            .into_response(),
+    }
 }
 
 async fn api_sse_events(
@@ -1569,17 +2140,224 @@ async fn api_sse_events(
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
-async fn api_serve_file(
-    _user: AuthUser,
+fn rfc5987_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() * 3);
+    for &b in input.as_bytes() {
+        let is_attr_char = b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'!' | b'#' | b'$' | b'&' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
+            );
+        if is_attr_char {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn build_content_disposition(name: &str, attachment: bool) -> String {
+    let kind = if attachment { "attachment" } else { "inline" };
+    let ascii_fallback: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii() && !c.is_ascii_control() && !matches!(c, '"' | '\\' | '/' | ';') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let fallback = if ascii_fallback.trim().is_empty() {
+        "download".to_string()
+    } else {
+        ascii_fallback
+    };
+    let encoded = rfc5987_encode(name);
+    format!("{kind}; filename=\"{fallback}\"; filename*=UTF-8''{encoded}")
+}
+
+fn parse_byte_range(range_hdr: &str, total: u64) -> Option<Result<(u64, u64), ()>> {
+    let spec = range_hdr.trim().strip_prefix("bytes=")?.trim();
+    if spec.is_empty() || spec.contains(',') {
+        return None;
+    }
+    let (s_str, e_str) = spec.split_once('-')?;
+    let s_str = s_str.trim();
+    let e_str = e_str.trim();
+    if total == 0 {
+        return Some(Err(()));
+    }
+    if s_str.is_empty() {
+        let suffix = match e_str.parse::<u64>() {
+            Ok(v) if v > 0 => v,
+            _ => return Some(Err(())),
+        };
+        let start = total.saturating_sub(suffix);
+        return Some(Ok((start, total - 1)));
+    }
+    let start = match s_str.parse::<u64>() {
+        Ok(v) => v,
+        Err(_) => return Some(Err(())),
+    };
+    if start >= total {
+        return Some(Err(()));
+    }
+    let end = if e_str.is_empty() {
+        total - 1
+    } else {
+        match e_str.parse::<u64>() {
+            Ok(v) if v >= start => v.min(total - 1),
+            _ => return Some(Err(())),
+        }
+    };
+    Some(Ok((start, end)))
+}
+
+async fn api_thumbs_status(
     State(state): State<AppState>,
-    AxumPath(name): AxumPath<String>,
+    AxumPath(rel_req): AxumPath<String>,
     Query(q): Query<FileDownloadQuery>,
     headers: HeaderMap,
 ) -> Response {
-    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
-        return (StatusCode::BAD_REQUEST, "Invalid filename").into_response();
+    let (path, rel_clean) = match resolve_safe_rel_path(&state.config.download_dir, &rel_req, true) {
+        Ok(res) if !res.1.is_empty() => res,
+        _ => return (StatusCode::BAD_REQUEST, Json(json!({"error": "Invalid path"}))).into_response(),
+    };
+    let signed_ok = matches!((q.exp, q.sig.as_deref()), (Some(exp), Some(sig)) if state.auth.verify_file_signature(&rel_clean, exp, sig));
+    if !signed_ok && !has_valid_session_auth(&headers, &state.auth) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Authentication required"}))).into_response();
     }
-    let path: PathBuf = state.config.download_dir.join(&name);
+    if !is_video_rel_path(&rel_clean) {
+        return Json(json!({"status": "unsupported"})).into_response();
+    }
+    if !tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_file()) {
+        return (StatusCode::NOT_FOUND, Json(json!({"error": "File not found"}))).into_response();
+    }
+    if let Some(meta) = state.thumbs.get_fresh_meta(&rel_clean).await {
+        let (exp, sig) = state.auth.sign_file_link(&format!("thumb:{}", meta.key), FILE_LINK_TTL_SECS);
+        let qs = format!("v={}&exp={exp}&sig={sig}", meta.version);
+        return (
+            StatusCode::OK,
+            [(header::CACHE_CONTROL, "private, no-store")],
+            Json(json!({
+                "status": "ready",
+                "key": meta.key,
+                "version": meta.version,
+                "sprite_url": format!("/api/thumb-asset/{}/{SPRITE_FILENAME}?{qs}", meta.key),
+                "vtt_url": format!("/api/thumb-asset/{}/{VTT_FILENAME}?{qs}", meta.key),
+                "width": meta.width,
+                "height": meta.height,
+                "columns": meta.columns,
+                "rows": meta.rows,
+                "count": meta.count,
+                "interval_secs": meta.interval_secs,
+                "duration_secs": meta.duration_secs,
+            })),
+        )
+            .into_response();
+    }
+    state.thumbs.spawn_ensure(rel_clean);
+    (
+        StatusCode::ACCEPTED,
+        [(header::CACHE_CONTROL, "private, no-store")],
+        Json(json!({"status": "generating"})),
+    )
+        .into_response()
+}
+
+async fn api_serve_thumb_asset(
+    method: Method,
+    State(state): State<AppState>,
+    AxumPath((key, asset)): AxumPath<(String, String)>,
+    Query(q): Query<FileDownloadQuery>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_valid_thumb_key(&key) || !is_valid_thumb_asset(&asset) {
+        return (StatusCode::BAD_REQUEST, "Invalid thumbnail asset").into_response();
+    }
+    let scope = format!("thumb:{key}");
+    let signed_ok = matches!((q.exp, q.sig.as_deref()), (Some(exp), Some(sig)) if state.auth.verify_file_signature(&scope, exp, sig));
+    if !signed_ok && !has_valid_session_auth(&headers, &state.auth) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Authentication required"}))).into_response();
+    }
+    let Some(path) = state.thumbs.asset_path(&key, &asset) else {
+        return (StatusCode::BAD_REQUEST, "Invalid thumbnail asset").into_response();
+    };
+    let file = match File::open(&path).await {
+        Ok(f) => f,
+        Err(_) => return (StatusCode::NOT_FOUND, "Thumbnail not found").into_response(),
+    };
+    let meta = match file.metadata().await {
+        Ok(m) if m.is_file() => m,
+        _ => return (StatusCode::NOT_FOUND, "Thumbnail not found").into_response(),
+    };
+    let mtime_secs = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let etag = format!("\"{:x}-{mtime_secs:x}\"", meta.len());
+    let content_type = if asset.ends_with(".vtt") {
+        "text/vtt; charset=utf-8"
+    } else {
+        "image/jpeg"
+    };
+
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == etag || v.trim() == "*")
+    {
+        return axum::http::Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(header::ETAG, &etag)
+            .header(header::CACHE_CONTROL, "private, max-age=604800, immutable")
+            .body(axum::body::Body::empty())
+            .unwrap();
+    }
+
+    let builder = axum::http::Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CONTENT_LENGTH, meta.len())
+        .header(header::ETAG, &etag)
+        .header(header::CACHE_CONTROL, "private, max-age=604800, immutable")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+
+    if method == Method::HEAD {
+        return builder.body(axum::body::Body::empty()).unwrap();
+    }
+    let stream = ReaderStream::with_capacity(file, 64 * 1024);
+    builder.body(axum::body::Body::from_stream(stream)).unwrap()
+}
+
+async fn api_serve_file(
+    method: Method,
+    State(state): State<AppState>,
+    AxumPath(rel_req): AxumPath<String>,
+    Query(q): Query<FileDownloadQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let (path, rel_clean) = match resolve_safe_rel_path(&state.config.download_dir, &rel_req, true) {
+        Ok(res) if !res.1.is_empty() => res,
+        _ => return (StatusCode::BAD_REQUEST, "Invalid filename").into_response(),
+    };
+    let signed_ok = matches!((q.exp, q.sig.as_deref()), (Some(exp), Some(sig)) if state.auth.verify_file_signature(&rel_clean, exp, sig));
+    if !signed_ok && !has_valid_session_auth(&headers, &state.auth) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Authentication required", "login_url": "/login"})),
+        )
+            .into_response();
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&rel_clean)
+        .to_string();
     let mut file = match File::open(&path).await {
         Ok(f) => f,
         Err(_) => return (StatusCode::NOT_FOUND, "File not found").into_response(),
@@ -1589,58 +2367,113 @@ async fn api_serve_file(
         _ => return (StatusCode::NOT_FOUND, "File not found").into_response(),
     };
     let total = meta.len();
-    let content_type = if name.to_ascii_lowercase().ends_with(".mp4") {
-        "video/mp4"
-    } else if name.to_ascii_lowercase().ends_with(".mkv") {
-        "video/x-matroska"
-    } else if name.to_ascii_lowercase().ends_with(".webm") {
-        "video/webm"
-    } else {
-        "application/octet-stream"
+    let content_type = detect_mime_type(&name);
+    let disp = build_content_disposition(&name, q.dl == Some(1));
+
+    let mtime_pair = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| (d.as_secs(), d.subsec_nanos()));
+    let etag = match mtime_pair {
+        Some((secs, nanos)) => format!("\"{total:x}-{secs:x}-{nanos:x}\""),
+        None => format!("\"{total:x}\""),
+    };
+    let last_modified = meta.modified().ok().map(|t| {
+        chrono::DateTime::<Utc>::from(t)
+            .format("%a, %d %b %Y %H:%M:%S GMT")
+            .to_string()
+    });
+
+    let apply_common_headers = |mut builder: axum::http::response::Builder| {
+        builder = builder
+            .header(header::CONTENT_TYPE, content_type)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CONTENT_DISPOSITION, &disp)
+            .header(header::CACHE_CONTROL, "private, no-store, no-transform")
+            .header(header::VARY, "Origin, Range")
+            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+            .header(header::ETAG, &etag);
+        if let Some(lm) = &last_modified {
+            builder = builder.header(header::LAST_MODIFIED, lm);
+        }
+        builder
     };
 
-    let disp = if q.dl == Some(1) {
-        format!("attachment; filename=\"{}\"", name.replace('"', "_"))
-    } else {
-        format!("inline; filename=\"{}\"", name.replace('"', "_"))
-    };
+    let if_range_allows = headers
+        .get(header::IF_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(|raw| {
+            let v = raw.trim();
+            v == etag || last_modified.as_deref().map(|lm| v == lm).unwrap_or(false)
+        })
+        .unwrap_or(true);
 
-    if let Some(range_hdr) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
-        if let Some(spec) = range_hdr.strip_prefix("bytes=") {
-            if let Some((s_str, e_str)) = spec.split_once('-') {
-                let start = s_str.trim().parse::<u64>().unwrap_or(0);
-                let end = e_str
-                    .trim()
-                    .parse::<u64>()
-                    .unwrap_or_else(|_| total.saturating_sub(1))
-                    .min(total.saturating_sub(1));
-                if start <= end && start < total {
+    if if_range_allows {
+        if let Some(range_hdr) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+            match parse_byte_range(range_hdr, total) {
+                Some(Ok((start, end))) => {
                     let len = end - start + 1;
-                    if file.seek(SeekFrom::Start(start)).await.is_ok() {
-                        let limited = file.take(len);
-                        let stream = ReaderStream::new(limited);
-                        return Response::builder()
-                            .status(StatusCode::PARTIAL_CONTENT)
-                            .header(header::CONTENT_TYPE, content_type)
-                            .header(header::ACCEPT_RANGES, "bytes")
-                            .header(header::CONTENT_LENGTH, len.to_string())
-                            .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"))
-                            .header(header::CONTENT_DISPOSITION, disp)
-                            .body(axum::body::Body::from_stream(stream))
-                            .unwrap();
+                    let builder = apply_common_headers(
+                        Response::builder().status(StatusCode::PARTIAL_CONTENT),
+                    )
+                    .header(header::CONTENT_LENGTH, len.to_string())
+                    .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"));
+                    if method == Method::HEAD {
+                        return builder.body(axum::body::Body::empty()).unwrap();
                     }
+                    if file.seek(SeekFrom::Start(start)).await.is_err() {
+                        return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to seek file")
+                            .into_response();
+                    }
+                    let stream = ReaderStream::new(file.take(len));
+                    return builder.body(axum::body::Body::from_stream(stream)).unwrap();
                 }
+                Some(Err(())) => {
+                    return apply_common_headers(
+                        Response::builder().status(StatusCode::RANGE_NOT_SATISFIABLE),
+                    )
+                    .header(header::CONTENT_RANGE, format!("bytes */{total}"))
+                    .header(header::CONTENT_LENGTH, "0")
+                    .body(axum::body::Body::empty())
+                    .unwrap();
+                }
+                None => {}
             }
         }
     }
 
+    let builder = apply_common_headers(Response::builder().status(StatusCode::OK))
+        .header(header::CONTENT_LENGTH, total.to_string());
+    if method == Method::HEAD {
+        return builder.body(axum::body::Body::empty()).unwrap();
+    }
     let stream = ReaderStream::new(file);
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, content_type)
-        .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::CONTENT_LENGTH, total.to_string())
-        .header(header::CONTENT_DISPOSITION, disp)
-        .body(axum::body::Body::from_stream(stream))
-        .unwrap()
+    builder.body(axum::body::Body::from_stream(stream)).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn byte_range_parsing_covers_open_closed_suffix_and_oob() {
+        assert_eq!(parse_byte_range("bytes=0-0", 100), Some(Ok((0, 0))));
+        assert_eq!(parse_byte_range("bytes=0-", 100), Some(Ok((0, 99))));
+        assert_eq!(parse_byte_range("bytes=10-500", 100), Some(Ok((10, 99))));
+        assert_eq!(parse_byte_range("bytes=-25", 100), Some(Ok((75, 99))));
+        assert_eq!(parse_byte_range("bytes=-500", 100), Some(Ok((0, 99))));
+        assert_eq!(parse_byte_range("bytes=100-", 100), Some(Err(())));
+        assert_eq!(parse_byte_range("bytes=50-10", 100), Some(Err(())));
+        assert_eq!(parse_byte_range("bytes=0-0", 0), Some(Err(())));
+        assert_eq!(parse_byte_range("bytes=0-1, 2-3", 100), None);
+    }
+
+    #[test]
+    fn content_disposition_preserves_spaces_and_unicode_extension() {
+        let header = build_content_disposition("SPSG-06 NET (HD) 日本語.mp4", true);
+        assert!(header.starts_with("attachment; filename=\""));
+        assert!(header.contains(".mp4\""));
+        assert!(header.contains("filename*=UTF-8''SPSG-06%20NET%20%28HD%29%20%E6%97%A5%E6%9C%AC%E8%AA%9E.mp4"));
+    }
 }

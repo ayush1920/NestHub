@@ -126,6 +126,20 @@ pub struct InspectResponse {
     pub estimated_bytes: Option<u64>,
     pub encrypted: bool,
     pub is_live: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segments_probed: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segments_healthy: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segments_broken: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_name: Option<String>,
 }
 
 pub const DEFAULT_OPERATOR_USER: &str = "root";

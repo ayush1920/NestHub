@@ -1,12 +1,13 @@
 use crate::aria2::unique_filename;
 use crate::models::{DownloadJob, DownloadOutcome, InspectResponse, JobStatus, VariantInfo};
 use crate::ssrf::{
-    build_header_strategies, fetch_curl_validated, fetch_validated, sanitize_filename,
+    build_header_strategies, derive_name_from_url, fetch_curl_validated, fetch_validated,
+    is_generic_stream_name, parse_content_disposition_filename, sanitize_filename,
     sanitize_headers, validate_public_url,
 };
 use chrono::Utc;
 use reqwest::{
-    header::{HeaderMap, HeaderValue, CONTENT_ENCODING, RANGE},
+    header::{HeaderMap, HeaderValue, CONTENT_DISPOSITION, CONTENT_ENCODING, RANGE},
     Client, Method, StatusCode,
 };
 use serde::{Deserialize, Serialize};
@@ -216,16 +217,202 @@ fn is_retryable_auth_status(st: StatusCode) -> bool {
     )
 }
 
+pub fn detect_container_magic(bytes: &[u8]) -> Option<&'static str> {
+    let trimmed = trim_ascii_start_bytes(bytes);
+    if trimmed.starts_with(b"#EXTM3U") {
+        return Some("hls");
+    }
+    let head_ascii: Vec<u8> = trimmed.iter().take(32).map(|b| b.to_ascii_lowercase()).collect();
+    if head_ascii.starts_with(b"<mpd") || head_ascii.starts_with(b"<?xml") && bytes.windows(4).take(512).any(|w| w.eq_ignore_ascii_case(b"<mpd")) {
+        return Some("dash");
+    }
+    if head_ascii.starts_with(b"<!doctype html") || head_ascii.starts_with(b"<html") || head_ascii.starts_with(b"<head") {
+        return Some("html");
+    }
+    if (trimmed.starts_with(b"{") || trimmed.starts_with(b"[")) && trimmed.windows(7).take(256).any(|w| w == b"\"error\"" || w == b"\"code\":") {
+        return Some("json");
+    }
+
+    let looks_image = bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || bytes.starts_with(b"GIF8")
+        || bytes.starts_with(b"\xff\xd8\xff")
+        || bytes.starts_with(b"BM")
+        || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"));
+    if looks_image {
+        if let Some(clean) = strip_disguised_image_wrapper(bytes) {
+            if clean.len() < bytes.len() && clean.first() == Some(&0x47) {
+                return Some("mpegts-in-image");
+            }
+        }
+        return Some("image");
+    }
+
+    if bytes.get(4..8) == Some(b"ftyp") {
+        return Some("mp4");
+    }
+    if bytes.get(4..8).is_some_and(|tag| matches!(tag, b"styp" | b"moof" | b"sidx" | b"mdat" | b"moov")) {
+        return Some("fmp4");
+    }
+    if bytes.starts_with(b"\x1a\x45\xdf\xa3") {
+        return Some("webm");
+    }
+    if bytes.starts_with(b"FLV\x01") {
+        return Some("flv");
+    }
+    if bytes.first() == Some(&0x47)
+        && ((bytes.len() >= 189 && bytes.get(188) == Some(&0x47)) || bytes.len() == 188)
+    {
+        return Some("mpegts");
+    }
+    None
+}
+
+fn trim_ascii_start_bytes(mut s: &[u8]) -> &[u8] {
+    while let Some((&b, rest)) = s.split_first() {
+        if b.is_ascii_whitespace() {
+            s = rest;
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+fn parse_content_range_total(resp: &reqwest::Response) -> Option<u64> {
+    let raw = resp
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)?
+        .to_str()
+        .ok()?;
+    let total_part = raw.rsplit('/').next()?.trim();
+    total_part.parse::<u64>().ok().filter(|&n| n > 0)
+}
+
+fn extract_playlist_suggested_name(playlist: &str) -> Option<String> {
+    for raw_line in playlist.lines() {
+        let line = raw_line.trim();
+        if line.starts_with("#EXT-X-SESSION-DATA:") {
+            let attrs = &line["#EXT-X-SESSION-DATA:".len()..];
+            let data_id = extract_attr(attrs, "DATA-ID")
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if data_id.contains("title") || data_id.contains("name") {
+                if let Some(val) = extract_attr(attrs, "VALUE") {
+                    let clean = val.trim();
+                    if !is_generic_stream_name(clean) {
+                        return Some(clean.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 enum FetchedManifest {
     Direct {
+        final_url: Url,
         content_length: Option<u64>,
+        content_type: Option<String>,
+        detected_format: Option<&'static str>,
+        header_name: Option<String>,
     },
     Playlist {
         final_url: Url,
         text: String,
         winning_headers: HeaderMap,
         used_curl: bool,
+        header_name: Option<String>,
     },
+}
+
+async fn read_sniffed_response(
+    mut resp: reqwest::Response,
+    final_url: Url,
+    winning_headers: HeaderMap,
+    allow_direct_shortcut: bool,
+) -> Result<FetchedManifest, String> {
+    let cl_header = header_content_length(&resp);
+    let header_name = resp
+        .headers()
+        .get(CONTENT_DISPOSITION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_content_disposition_filename);
+    let ct = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let ct_clean = ct.split(';').next().unwrap_or("").trim().to_string();
+    let is_hls_ct = ct.contains("mpegurl") || ct.contains("m3u");
+    let obviously_large_binary = (ct_clean.starts_with("video/") || ct_clean.starts_with("audio/"))
+        && cl_header.is_some_and(|n| n > 2_000_000);
+
+    if allow_direct_shortcut && obviously_large_binary && !is_hls_ct && !looks_like_hls(final_url.as_str()) {
+        let inferred = if ct_clean.contains("mp4") {
+            Some("mp4")
+        } else if ct_clean.contains("webm") {
+            Some("webm")
+        } else if ct_clean.contains("mp2t") {
+            Some("mpegts")
+        } else {
+            None
+        };
+        return Ok(FetchedManifest::Direct {
+            final_url,
+            content_length: cl_header,
+            content_type: (!ct_clean.is_empty()).then_some(ct_clean),
+            detected_format: inferred,
+            header_name,
+        });
+    }
+
+    let mut buf = Vec::with_capacity(4096);
+    while buf.len() < 4096 {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                buf.extend_from_slice(&chunk);
+                if buf.len() > 16 * 1024 * 1024 {
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(e) => {
+                if buf.is_empty() {
+                    return Err(format!("Failed reading stream response: {e}"));
+                }
+                break;
+            }
+        }
+    }
+
+    let sniffed = detect_container_magic(&buf);
+    let is_extm3u = sniffed == Some("hls");
+    if allow_direct_shortcut && !is_extm3u && !is_hls_ct && !looks_like_hls(final_url.as_str()) {
+        return Ok(FetchedManifest::Direct {
+            final_url,
+            content_length: cl_header,
+            content_type: (!ct_clean.is_empty()).then_some(ct_clean),
+            detected_format: sniffed,
+            header_name,
+        });
+    }
+
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        buf.extend_from_slice(&chunk);
+        if buf.len() >= 16 * 1024 * 1024 {
+            break;
+        }
+    }
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    Ok(FetchedManifest::Playlist {
+        final_url,
+        text,
+        winning_headers,
+        used_curl: false,
+        header_name,
+    })
 }
 
 async fn fetch_manifest_resilient(
@@ -244,29 +431,13 @@ async fn fetch_manifest_resilient(
             Ok((final_url, resp)) => {
                 let st = resp.status();
                 if st.is_success() {
-                    let ct = resp
-                        .headers()
-                        .get(reqwest::header::CONTENT_TYPE)
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("")
-                        .to_ascii_lowercase();
-                    let is_hls_ct = ct.contains("mpegurl") || ct.contains("m3u");
-                    if allow_direct_shortcut && !is_hls_ct && !looks_like_hls(final_url.as_str()) {
-                        return Ok(FetchedManifest::Direct {
-                            content_length: header_content_length(&resp),
-                        });
-                    }
-                    let bytes = resp
-                        .bytes()
-                        .await
-                        .map_err(|e| format!("Failed reading playlist: {e}"))?;
-                    let text = String::from_utf8_lossy(&bytes).into_owned();
-                    return Ok(FetchedManifest::Playlist {
+                    return read_sniffed_response(
+                        resp,
                         final_url,
-                        text,
-                        winning_headers: hdrs.clone(),
-                        used_curl: false,
-                    });
+                        hdrs.clone(),
+                        allow_direct_shortcut,
+                    )
+                    .await;
                 }
                 last_err = format!("Origin returned HTTP {st}");
                 if !is_retryable_auth_status(st) {
@@ -287,14 +458,26 @@ async fn fetch_manifest_resilient(
                 fetch_curl_validated(raw_url, hdrs, Some(16 * 1024 * 1024)).await
             {
                 if st.is_success() {
+                    let ct_clean = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
                     let is_hls_ct = ct.contains("mpegurl") || ct.contains("m3u");
-                    if allow_direct_shortcut && !is_hls_ct && !looks_like_hls(final_url.as_str()) {
+                    let sniffed = detect_container_magic(&body);
+                    if allow_direct_shortcut
+                        && sniffed != Some("hls")
+                        && !is_hls_ct
+                        && !looks_like_hls(final_url.as_str())
+                    {
                         let cl = if !body.is_empty() && st != StatusCode::PARTIAL_CONTENT {
                             Some(body.len() as u64)
                         } else {
                             None
                         };
-                        return Ok(FetchedManifest::Direct { content_length: cl });
+                        return Ok(FetchedManifest::Direct {
+                            final_url,
+                            content_length: cl,
+                            content_type: (!ct_clean.is_empty()).then_some(ct_clean),
+                            detected_format: sniffed,
+                            header_name: None,
+                        });
                     }
                     let text = String::from_utf8_lossy(&body).into_owned();
                     return Ok(FetchedManifest::Playlist {
@@ -302,6 +485,7 @@ async fn fetch_manifest_resilient(
                         text,
                         winning_headers: hdrs.clone(),
                         used_curl: true,
+                        header_name: None,
                     });
                 }
                 last_err = format!("Origin returned HTTP {st}");
@@ -592,25 +776,114 @@ fn rewrite_playlist_without_skipped(
     cleaned.join("\n") + "\n"
 }
 
-async fn estimate_media_playlist_bytes(
+struct SegmentProbeSummary {
+    estimated_bytes: Option<u64>,
+    content_format: Option<String>,
+    health_status: Option<String>,
+    health_note: Option<String>,
+    segments_probed: usize,
+    segments_healthy: usize,
+    segments_broken: usize,
+}
+
+enum SampleProbeResult {
+    Healthy { size: Option<u64>, fmt: &'static str },
+    Broken { reason: &'static str },
+}
+
+fn classify_segment_sample_bytes(
+    status: StatusCode,
+    sample: &[u8],
+    reported_size: Option<u64>,
+    is_encrypted: bool,
+) -> SampleProbeResult {
+    if !status.is_success() {
+        return SampleProbeResult::Broken {
+            reason: match status.as_u16() {
+                410 => "expired 410",
+                404 => "HTTP 404",
+                403 | 401 => "HTTP 403/401",
+                _ => "HTTP error",
+            },
+        };
+    }
+
+    let size_opt = reported_size.or_else(|| (!sample.is_empty()).then_some(sample.len() as u64));
+    let magic = detect_container_magic(sample);
+    if is_encrypted {
+        if matches!(magic, Some("html" | "json" | "image")) || size_opt.is_some_and(|n| n <= 256) {
+            return SampleProbeResult::Broken {
+                reason: "invalid encrypted chunk",
+            };
+        }
+        return SampleProbeResult::Healthy {
+            size: size_opt,
+            fmt: "hls-aes128",
+        };
+    }
+
+    match magic {
+        Some("image") => SampleProbeResult::Broken {
+            reason: "empty image decoy",
+        },
+        Some("html") | Some("json") => SampleProbeResult::Broken {
+            reason: "error payload",
+        },
+        Some("mpegts-in-image") => SampleProbeResult::Healthy {
+            size: size_opt,
+            fmt: "hls-mpegts (image wrapper)",
+        },
+        Some("mpegts") => SampleProbeResult::Healthy {
+            size: size_opt,
+            fmt: "hls-mpegts",
+        },
+        Some("fmp4") | Some("mp4") => SampleProbeResult::Healthy {
+            size: size_opt,
+            fmt: "hls-fmp4",
+        },
+        Some(_) | None => {
+            if sample.len() <= 256 || size_opt.is_some_and(|n| n <= 256) {
+                SampleProbeResult::Broken {
+                    reason: "tiny/empty chunk",
+                }
+            } else {
+                SampleProbeResult::Healthy {
+                    size: size_opt,
+                    fmt: "hls-media",
+                }
+            }
+        }
+    }
+}
+
+async fn probe_media_playlist_health_and_bytes(
     client: &Client,
     base_url: &Url,
     playlist: &str,
     headers: &HeaderMap,
-) -> Option<u64> {
-    let mut seg_urls = Vec::new();
+    is_encrypted: bool,
+) -> SegmentProbeSummary {
+    let mut seg_urls: Vec<(String, Option<(u64, u64)>)> = Vec::new();
     let mut byterange_total = 0u64;
     let mut has_byteranges = false;
+    let mut next_range: Option<(u64, u64)> = None;
+    let mut running_offset = 0u64;
+    let mut is_gap = false;
 
     for raw in playlist.lines() {
         let line = raw.trim();
         if line.is_empty() {
             continue;
         }
+        if line == "#EXT-X-GAP" {
+            is_gap = true;
+            continue;
+        }
         if let Some(spec) = line.strip_prefix("#EXT-X-BYTERANGE:") {
-            let len_part = spec.split('@').next().unwrap_or("").trim();
-            if let Ok(len) = len_part.parse::<u64>() {
-                byterange_total = byterange_total.saturating_add(len);
+            if let Some((start, end)) = parse_byterange_spec(spec, running_offset) {
+                running_offset = end.saturating_add(1);
+                next_range = Some((start, end));
+                byterange_total = byterange_total.saturating_add(end - start + 1);
                 has_byteranges = true;
             }
             continue;
@@ -618,62 +891,176 @@ async fn estimate_media_playlist_bytes(
         if line.starts_with('#') {
             continue;
         }
+        if is_gap {
+            is_gap = false;
+            next_range = None;
+            continue;
+        }
         if let Ok(resolved) = base_url.join(line) {
-            seg_urls.push(resolved.to_string());
+            seg_urls.push((resolved.to_string(), next_range.take()));
+        } else {
+            next_range = None;
         }
     }
 
-    if has_byteranges && byterange_total > 0 {
-        return Some(byterange_total);
-    }
+    let br_est = (has_byteranges && byterange_total > 0).then_some(byterange_total);
     if seg_urls.is_empty() {
-        return None;
+        return SegmentProbeSummary {
+            estimated_bytes: br_est,
+            content_format: None,
+            health_status: None,
+            health_note: None,
+            segments_probed: 0,
+            segments_healthy: 0,
+            segments_broken: 0,
+        };
     }
 
     let n = seg_urls.len();
-    let mut sample_indices = vec![n / 2];
-    if n >= 4 {
-        sample_indices.push(n / 4);
-        sample_indices.push((3 * n) / 4);
-    } else if n > 1 {
-        sample_indices.push(0);
+    let mut sample_indices = Vec::new();
+    for candidate in [0usize, 1, 2, n / 4, n / 2] {
+        if candidate < n && !sample_indices.contains(&candidate) {
+            sample_indices.push(candidate);
+        }
     }
-    sample_indices.dedup();
 
     let mut join_set = JoinSet::new();
     for idx in sample_indices {
         let c = client.clone();
-        let u = seg_urls[idx].clone();
+        let (u, byte_range) = seg_urls[idx].clone();
         let h = headers.clone();
         join_set.spawn(async move {
-            let Ok((_, resp)) = fetch_validated(&c, Method::HEAD, &u, &h).await else {
-                return None;
+            let mut req_headers = h;
+            let (probe_start, probe_end) = match byte_range {
+                Some((s, e)) => (s, e.min(s.saturating_add(4095))),
+                None => (0, 4095),
             };
-            if !resp.status().is_success() {
-                return None;
+            if let Ok(hv) = HeaderValue::from_str(&format!("bytes={probe_start}-{probe_end}")) {
+                req_headers.insert(RANGE, hv);
             }
-            header_content_length(&resp).filter(|&len| len > 4096)
+            let Ok((_, mut resp)) = fetch_validated(&c, Method::GET, &u, &req_headers).await else {
+                return Some(SampleProbeResult::Broken {
+                    reason: "network error",
+                });
+            };
+            let st = resp.status();
+            if !st.is_success() {
+                return Some(classify_segment_sample_bytes(st, &[], None, is_encrypted));
+            }
+            let reported_size = match byte_range {
+                Some((s, e)) => Some(e - s + 1),
+                None => parse_content_range_total(&resp).or_else(|| {
+                    if st == StatusCode::OK {
+                        header_content_length(&resp)
+                    } else {
+                        None
+                    }
+                }),
+            };
+            let mut sample = Vec::with_capacity(4096);
+            while sample.len() < 4096 {
+                match resp.chunk().await {
+                    Ok(Some(chunk)) => {
+                        let need = 4096 - sample.len();
+                        sample.extend_from_slice(&chunk[..chunk.len().min(need)]);
+                    }
+                    _ => break,
+                }
+            }
+            Some(classify_segment_sample_bytes(
+                st,
+                &sample,
+                reported_size,
+                is_encrypted,
+            ))
         });
     }
 
     let fut = async {
         let mut sizes = Vec::new();
+        let mut probed = 0usize;
+        let mut healthy = 0usize;
+        let mut broken = 0usize;
+        let mut fmt_counts: HashMap<&'static str, usize> = HashMap::new();
+        let mut broken_reasons: HashMap<&'static str, usize> = HashMap::new();
         while let Some(res) = join_set.join_next().await {
-            if let Ok(Some(len)) = res {
-                sizes.push(len);
+            if let Ok(Some(sample_res)) = res {
+                probed += 1;
+                match sample_res {
+                    SampleProbeResult::Healthy { size, fmt } => {
+                        healthy += 1;
+                        *fmt_counts.entry(fmt).or_insert(0) += 1;
+                        if let Some(len) = size.filter(|&l| l > 256) {
+                            sizes.push(len);
+                        }
+                    }
+                    SampleProbeResult::Broken { reason } => {
+                        broken += 1;
+                        *broken_reasons.entry(reason).or_insert(0) += 1;
+                    }
+                }
             }
         }
-        if sizes.is_empty() {
-            None
+        let est_bytes = br_est.or_else(|| {
+            (!sizes.is_empty()).then(|| {
+                let avg = (sizes.iter().sum::<u64>() as f64) / (sizes.len() as f64);
+                (avg * (n as f64)).round() as u64
+            })
+        });
+        let top_fmt = fmt_counts
+            .into_iter()
+            .max_by_key(|(_, c)| *c)
+            .map(|(f, _)| f.to_string());
+        let (health_status, health_note) = if probed == 0 {
+            (None, None)
+        } else if broken == 0 {
+            let fmt_txt = top_fmt.as_deref().unwrap_or("valid chunks");
+            (
+                Some("healthy".to_string()),
+                Some(format!("{healthy}/{probed} segments verified ({fmt_txt})")),
+            )
+        } else if healthy == 0 || broken * 3 >= probed {
+            let mut reasons: Vec<String> = broken_reasons
+                .into_iter()
+                .map(|(r, c)| format!("{c} {r}"))
+                .collect();
+            reasons.sort();
+            (
+                Some("broken".to_string()),
+                Some(format!("{broken}/{probed} segments broken ({})", reasons.join(", "))),
+            )
         } else {
-            let avg = (sizes.iter().sum::<u64>() as f64) / (sizes.len() as f64);
-            Some((avg * (n as f64)).round() as u64)
+            let mut reasons: Vec<String> = broken_reasons
+                .into_iter()
+                .map(|(r, c)| format!("{c} {r}"))
+                .collect();
+            reasons.sort();
+            (
+                Some("degraded".to_string()),
+                Some(format!("{healthy}/{probed} healthy · {}", reasons.join(", "))),
+            )
+        };
+        SegmentProbeSummary {
+            estimated_bytes: est_bytes,
+            content_format: top_fmt,
+            health_status,
+            health_note,
+            segments_probed: probed,
+            segments_healthy: healthy,
+            segments_broken: broken,
         }
     };
-    tokio::time::timeout(Duration::from_secs(5), fut)
+    tokio::time::timeout(Duration::from_secs(6), fut)
         .await
-        .ok()
-        .flatten()
+        .unwrap_or(SegmentProbeSummary {
+            estimated_bytes: br_est,
+            content_format: None,
+            health_status: None,
+            health_note: None,
+            segments_probed: 0,
+            segments_healthy: 0,
+            segments_broken: 0,
+        })
 }
 
 pub async fn inspect_media_url(
@@ -681,9 +1068,15 @@ pub async fn inspect_media_url(
     raw_url: &str,
     raw_headers: &Option<HashMap<String, String>>,
 ) -> Result<InspectResponse, String> {
-    let (final_url, text, winning_headers, used_curl) =
+    let (final_url, text, winning_headers, _used_curl, header_name) =
         match fetch_manifest_resilient(client, raw_url, raw_headers, true).await? {
-            FetchedManifest::Direct { content_length } => {
+            FetchedManifest::Direct {
+                final_url,
+                content_length,
+                content_type,
+                detected_format,
+                mut header_name,
+            } => {
                 let resolved_len = if content_length.is_some() {
                     content_length
                 } else {
@@ -694,6 +1087,13 @@ pub async fn inspect_media_url(
                         for (_n, hdrs) in &strategies {
                             if let Ok((_, resp)) = fetch_validated(client, Method::HEAD, raw_url, hdrs).await {
                                 if resp.status().is_success() {
+                                    if header_name.is_none() {
+                                        header_name = resp
+                                            .headers()
+                                            .get(CONTENT_DISPOSITION)
+                                            .and_then(|v| v.to_str().ok())
+                                            .and_then(parse_content_disposition_filename);
+                                    }
                                     if let Some(len) = header_content_length(&resp) {
                                         found = Some(len);
                                         break;
@@ -706,6 +1106,20 @@ pub async fn inspect_media_url(
                         None
                     }
                 };
+                let (h_status, h_note) = match detected_format {
+                    Some("html" | "json" | "image") => (
+                        Some("broken".to_string()),
+                        Some(format!("Returned {} content instead of media", detected_format.unwrap_or("non-media"))),
+                    ),
+                    Some(fmt) => (
+                        Some("healthy".to_string()),
+                        Some(format!("Verified {} container header", fmt.to_uppercase())),
+                    ),
+                    None => (None, content_type.clone()),
+                };
+                let suggested_name = header_name
+                    .or_else(|| derive_name_from_url(final_url.as_str()))
+                    .or_else(|| derive_name_from_url(raw_url));
                 return Ok(InspectResponse {
                     kind: "direct".to_string(),
                     variants: Vec::new(),
@@ -714,6 +1128,13 @@ pub async fn inspect_media_url(
                     estimated_bytes: resolved_len,
                     encrypted: false,
                     is_live: false,
+                    content_format: detected_format.map(str::to_string).or(content_type),
+                    health_status: h_status,
+                    health_note: h_note,
+                    segments_probed: None,
+                    segments_healthy: None,
+                    segments_broken: None,
+                    suggested_name,
                 });
             }
             FetchedManifest::Playlist {
@@ -721,8 +1142,14 @@ pub async fn inspect_media_url(
                 text,
                 winning_headers,
                 used_curl,
-            } => (final_url, text, winning_headers, used_curl),
+                header_name,
+            } => (final_url, text, winning_headers, used_curl, header_name),
         };
+
+    let suggested_name = header_name
+        .or_else(|| extract_playlist_suggested_name(&text))
+        .or_else(|| derive_name_from_url(final_url.as_str()))
+        .or_else(|| derive_name_from_url(raw_url));
 
     if !text.trim_start().starts_with("#EXTM3U") {
         return Ok(InspectResponse {
@@ -733,6 +1160,13 @@ pub async fn inspect_media_url(
             estimated_bytes: None,
             encrypted: false,
             is_live: false,
+            content_format: detect_container_magic(text.as_bytes()).map(str::to_string),
+            health_status: None,
+            health_note: None,
+            segments_probed: None,
+            segments_healthy: None,
+            segments_broken: None,
+            suggested_name,
         });
     }
 
@@ -744,25 +1178,43 @@ pub async fn inspect_media_url(
         let mut dur_secs: Option<f64> = None;
         let mut encrypted = false;
         let mut is_live = false;
+        let mut probe = SegmentProbeSummary {
+            estimated_bytes: None,
+            content_format: None,
+            health_status: None,
+            health_note: None,
+            segments_probed: 0,
+            segments_healthy: 0,
+            segments_broken: 0,
+        };
 
         if let Some(first_var) = variants.first() {
-            if let Ok(Ok(sub_bytes)) = tokio::time::timeout(
-                Duration::from_secs(4),
-                fetch_bytes_resilient(client, &first_var.url, &winning_headers, used_curl, true, None),
+            if let Ok(FetchedManifest::Playlist {
+                final_url: var_final_url,
+                text: sub_text,
+                winning_headers: var_headers,
+                ..
+            }) = tokio::time::timeout(
+                Duration::from_secs(5),
+                fetch_manifest_resilient(client, &first_var.url, raw_headers, false),
             )
             .await
+            .unwrap_or_else(|_| Err("variant timeout".to_string()))
             {
-                let sub_text = String::from_utf8_lossy(&sub_bytes);
                 if sub_text.trim_start().starts_with("#EXTM3U") {
                     let sub_stats = inspect_media_playlist(&sub_text);
                     seg_count = Some(sub_stats.0);
-                    dur_secs = if sub_stats.1 > 0.0 {
-                        Some(sub_stats.1)
-                    } else {
-                        None
-                    };
+                    dur_secs = (sub_stats.1 > 0.0).then_some(sub_stats.1);
                     encrypted = sub_stats.2;
                     is_live = sub_stats.3;
+                    probe = probe_media_playlist_health_and_bytes(
+                        client,
+                        &var_final_url,
+                        &sub_text,
+                        &var_headers,
+                        encrypted,
+                    )
+                    .await;
 
                     if let Some(d) = dur_secs {
                         if !is_live {
@@ -774,11 +1226,17 @@ pub async fn inspect_media_url(
                             }
                         }
                     }
+                    if variants[0].estimated_bytes.is_none() {
+                        variants[0].estimated_bytes = probe.estimated_bytes;
+                    }
                 }
             }
         }
 
-        let top_est = variants.first().and_then(|v| v.estimated_bytes);
+        let top_est = variants
+            .first()
+            .and_then(|v| v.estimated_bytes)
+            .or(probe.estimated_bytes);
         return Ok(InspectResponse {
             kind: "master".to_string(),
             variants,
@@ -787,23 +1245,45 @@ pub async fn inspect_media_url(
             estimated_bytes: top_est,
             encrypted,
             is_live,
+            content_format: probe.content_format,
+            health_status: probe.health_status,
+            health_note: probe.health_note,
+            segments_probed: (probe.segments_probed > 0).then_some(probe.segments_probed),
+            segments_healthy: (probe.segments_probed > 0).then_some(probe.segments_healthy),
+            segments_broken: (probe.segments_probed > 0).then_some(probe.segments_broken),
+            suggested_name,
         });
     }
 
     let stats = inspect_media_playlist(&text);
-    let est_bytes = if !stats.3 {
-        estimate_media_playlist_bytes(client, &final_url, &text, &winning_headers).await
+    let probe = if !stats.3 {
+        probe_media_playlist_health_and_bytes(client, &final_url, &text, &winning_headers, stats.2).await
     } else {
-        None
+        SegmentProbeSummary {
+            estimated_bytes: None,
+            content_format: None,
+            health_status: None,
+            health_note: None,
+            segments_probed: 0,
+            segments_healthy: 0,
+            segments_broken: 0,
+        }
     };
     Ok(InspectResponse {
         kind: "media".to_string(),
         variants: Vec::new(),
         segment_count: Some(stats.0),
         duration_secs: Some(stats.1),
-        estimated_bytes: est_bytes,
+        estimated_bytes: probe.estimated_bytes,
         encrypted: stats.2,
         is_live: stats.3,
+        content_format: probe.content_format,
+        health_status: probe.health_status,
+        health_note: probe.health_note,
+        segments_probed: (probe.segments_probed > 0).then_some(probe.segments_probed),
+        segments_healthy: (probe.segments_probed > 0).then_some(probe.segments_healthy),
+        segments_broken: (probe.segments_probed > 0).then_some(probe.segments_broken),
+        suggested_name,
     })
 }
 
@@ -963,6 +1443,7 @@ pub async fn run_parallel_hls_or_fallback(
                 text,
                 winning_headers,
                 used_curl,
+                ..
             } => (final_url, text, winning_headers, used_curl),
             FetchedManifest::Direct { .. } => {
                 return Err("URL did not return an HLS playlist".to_string());
@@ -982,6 +1463,7 @@ pub async fn run_parallel_hls_or_fallback(
                 text,
                 winning_headers,
                 used_curl,
+                ..
             } => {
                 active_url = final_url;
                 playlist_text = text;
@@ -1355,7 +1837,7 @@ async fn execute_parallel_segments(
     )
     .await;
 
-    let mut active_target_conns = desired_connections.load(Ordering::Relaxed).clamp(1, 16);
+    let mut active_target_conns = desired_connections.load(Ordering::Relaxed).clamp(1, 32);
     let init_pct = ((pre_done as f64) / (total_segs as f64)) * 95.0;
     on_update(Box::new(move |job| {
         job.status = JobStatus::Downloading;
@@ -1377,9 +1859,11 @@ async fn execute_parallel_segments(
     let mut join_set: JoinSet<Result<SegmentTaskOutcome, String>> = JoinSet::new();
     let mut skipped_files = HashSet::new();
     let mut not_found_count = 0usize;
+    let mut empty_skipped_count = 0usize;
     let mut gone_count = 0usize;
     let mut first_gone_err: Option<String> = None;
     let max_not_found = (total_segs / 4).max(10);
+    let max_broken_total = (total_segs / 4).max(15);
     let mut done_count = pre_done;
     let mut skipped_count = 0usize;
     let mut session_bytes = 0u64;
@@ -1415,7 +1899,7 @@ async fn execute_parallel_segments(
             }
         }
 
-        let target_conns = desired_connections.load(Ordering::SeqCst).clamp(1, 16);
+        let target_conns = desired_connections.load(Ordering::SeqCst).clamp(1, 32);
         if target_conns != active_target_conns {
             active_target_conns = target_conns;
             on_update(Box::new(move |job| {
@@ -1693,21 +2177,29 @@ async fn execute_parallel_segments(
                 skipped_count += 1;
                 if matches!(outcome, SkipOutcome::NotFound) {
                     not_found_count += 1;
-                    if not_found_count > max_not_found {
-                        join_set.abort_all();
-                        flush_resume_meta(
-                            &meta_path,
-                            total_segs,
-                            seg_ext,
-                            is_encrypted,
-                            total_duration_ms,
-                            &segment_records,
-                        )
-                        .await;
-                        return Err(format!(
-                            "Too many HTTP 404 segments ({not_found_count} / {total_segs} persistent after retries)"
-                        ));
-                    }
+                } else {
+                    empty_skipped_count += 1;
+                }
+                let settled = done_count + skipped_count;
+                let high_early_failure_rate =
+                    settled >= 30 && skipped_count >= 12 && skipped_count * 5 >= settled * 2;
+                if not_found_count > max_not_found
+                    || skipped_count > max_broken_total
+                    || high_early_failure_rate
+                {
+                    join_set.abort_all();
+                    flush_resume_meta(
+                        &meta_path,
+                        total_segs,
+                        seg_ext,
+                        is_encrypted,
+                        total_duration_ms,
+                        &segment_records,
+                    )
+                    .await;
+                    return Err(format!(
+                        "Too many broken segments ({skipped_count} / {total_segs}: {not_found_count} HTTP 404, {empty_skipped_count} empty/placeholder after retries)"
+                    ));
                 }
                 let pct = (((done_count + skipped_count) as f64) / (total_segs as f64)) * 95.0;
                 on_update(Box::new(move |job| {
@@ -2215,5 +2707,46 @@ mod tests {
         let out = rewrite_playlist_without_skipped(&lines, &skip);
         assert!(out.contains("seg_000000.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:4.0,\nseg_000002.ts"));
         assert!(!out.contains("seg_000001.ts"));
+    }
+
+    #[test]
+    fn test_content_magic_and_segment_health_detection() {
+        assert_eq!(detect_container_magic(b"  #EXTM3U\n#EXT-X-TARGETDURATION:10"), Some("hls"));
+        assert_eq!(detect_container_magic(b"\x00\x00\x00\x18ftypisom\x00\x00"), Some("mp4"));
+        assert_eq!(detect_container_magic(b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81"), Some("webm"));
+        assert_eq!(detect_container_magic(b"<!DOCTYPE html><html>"), Some("html"));
+        assert_eq!(detect_container_magic(b"{\"code\":4404,\"error\":\"get resource\"}"), Some("json"));
+
+        // Raw TS packets disguised inside a 70B PNG wrapper
+        let mut wrapped = b"\x89PNG\r\n\x1a\n".to_vec();
+        wrapped.resize(70, 0x00);
+        let mut ts = vec![0u8; 376];
+        ts[0] = 0x47;
+        ts[188] = 0x47;
+        wrapped.extend_from_slice(&ts);
+        assert_eq!(detect_container_magic(&wrapped), Some("mpegts-in-image"));
+        assert!(matches!(
+            classify_segment_sample_bytes(StatusCode::OK, &wrapped, Some(3_000_000), false),
+            SampleProbeResult::Healthy { fmt: "hls-mpegts (image wrapper)", .. }
+        ));
+
+        // Bare 70B PNG decoy must be rejected as broken
+        let mut decoy = b"\x89PNG\r\n\x1a\n".to_vec();
+        decoy.resize(70, 0x00);
+        assert_eq!(detect_container_magic(&decoy), Some("image"));
+        assert!(matches!(
+            classify_segment_sample_bytes(StatusCode::OK, &decoy, Some(70), false),
+            SampleProbeResult::Broken { reason: "empty image decoy" }
+        ));
+
+        // Disguised .woff2 raw MPEG-TS must pass cleanly
+        let mut woff_ts = vec![0u8; 376];
+        woff_ts[0] = 0x47;
+        woff_ts[188] = 0x47;
+        assert_eq!(detect_container_magic(&woff_ts), Some("mpegts"));
+        assert!(matches!(
+            classify_segment_sample_bytes(StatusCode::OK, &woff_ts, Some(2_800_000), false),
+            SampleProbeResult::Healthy { fmt: "hls-mpegts", .. }
+        ));
     }
 }

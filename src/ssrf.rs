@@ -376,3 +376,216 @@ pub fn sanitize_filename(raw: &str, fallback_ext: &str) -> String {
     }
     cleaned
 }
+
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h1), Some(h2)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((h1 << 4) | h2) as u8);
+                i += 3;
+                continue;
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub fn strip_known_media_ext(raw: &str) -> String {
+    let s = raw.trim();
+    let lower = s.to_ascii_lowercase();
+    for ext in [
+        ".m3u8", ".m3u", ".mp4", ".m4v", ".mkv", ".webm", ".mov", ".ts", ".mpd", ".woff2", ".png",
+        ".txt",
+    ] {
+        if lower.ends_with(ext) && s.len() > ext.len() {
+            return s[..s.len() - ext.len()].to_string();
+        }
+    }
+    s.to_string()
+}
+
+pub fn is_generic_placeholder_name(raw: &str) -> bool {
+    let norm = strip_known_media_ext(raw)
+        .trim_matches(|c: char| c.is_whitespace() || matches!(c, '|' | '-' | '_' | '.' | ':'))
+        .to_ascii_lowercase();
+    matches!(
+        norm.as_str(),
+        "" | "embed"
+            | "player"
+            | "video"
+            | "stream"
+            | "watch"
+            | "iframe"
+            | "frame"
+            | "untitled"
+            | "default"
+            | "about:blank"
+            | "loading"
+            | "redirect"
+    )
+}
+
+pub fn is_generic_stream_name(raw: &str) -> bool {
+    let norm = strip_known_media_ext(raw)
+        .trim_matches(|c: char| c.is_whitespace() || matches!(c, '|' | '-' | '_' | '.' | ':'))
+        .to_ascii_lowercase();
+    if norm.len() < 2 {
+        return true;
+    }
+    if is_generic_placeholder_name(&norm)
+        || matches!(
+            norm.as_str(),
+            "index"
+                | "master"
+                | "playlist"
+                | "chunklist"
+                | "media"
+                | "clip"
+                | "hls"
+                | "hls2"
+                | "hls3"
+                | "v"
+                | "e"
+                | "home"
+                | "main"
+                | "error"
+                | "403"
+                | "404"
+                | "index-v1-a1"
+                | "index-v1"
+                | "index-a1"
+        )
+    {
+        return true;
+    }
+    if norm.starts_with("index-v")
+        || norm.starts_with("chunklist")
+        || norm.starts_with("seg_")
+        || norm.starts_with("segment")
+    {
+        return true;
+    }
+    if norm.bytes().all(|b| b.is_ascii_digit() || b == b'-' || b == b'_') {
+        return true;
+    }
+    let trimmed_suffix = norm
+        .trim_end_matches("_n")
+        .trim_end_matches("_h")
+        .trim_end_matches("_l")
+        .trim_end_matches("_x");
+    if !trimmed_suffix.contains(' ')
+        && !trimmed_suffix.contains('-')
+        && !trimmed_suffix.contains('.')
+        && trimmed_suffix.len() >= 9
+        && trimmed_suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        let has_alpha = trimmed_suffix.bytes().any(|b| b.is_ascii_alphabetic());
+        let has_digit = trimmed_suffix.bytes().any(|b| b.is_ascii_digit());
+        let is_hex = trimmed_suffix.bytes().all(|b| b.is_ascii_hexdigit());
+        if is_hex || (has_alpha && has_digit) {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn parse_content_disposition_filename(raw: &str) -> Option<String> {
+    for part in raw.split(';').map(str::trim) {
+        let lower = part.to_ascii_lowercase();
+        if let Some(rest) = lower
+            .starts_with("filename*=")
+            .then(|| &part["filename*=".len()..])
+        {
+            let val = rest.trim().trim_matches('"');
+            let encoded = val.split_once("''").map(|(_, e)| e).unwrap_or(val);
+            let decoded = percent_decode_utf8(encoded);
+            let stem = strip_known_media_ext(&decoded).trim().to_string();
+            if !is_generic_stream_name(&stem) {
+                return Some(stem);
+            }
+        }
+    }
+    for part in raw.split(';').map(str::trim) {
+        let lower = part.to_ascii_lowercase();
+        if let Some(rest) = lower
+            .starts_with("filename=")
+            .then(|| &part["filename=".len()..])
+        {
+            let decoded = percent_decode_utf8(rest.trim().trim_matches('"'));
+            let stem = strip_known_media_ext(&decoded).trim().to_string();
+            if !is_generic_stream_name(&stem) {
+                return Some(stem);
+            }
+        }
+    }
+    None
+}
+
+pub fn derive_name_from_url(raw_url: &str) -> Option<String> {
+    let parsed = Url::parse(raw_url).ok()?;
+    for (k, v) in parsed.query_pairs() {
+        let kl = k.to_ascii_lowercase();
+        if matches!(kl.as_str(), "filename" | "file" | "title" | "name" | "dn") {
+            let raw_stem = strip_known_media_ext(&v);
+            if !is_generic_stream_name(&raw_stem) {
+                let candidate = raw_stem.replace('_', " ").trim().to_string();
+                if !is_generic_stream_name(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    let segs: Vec<&str> = parsed.path_segments()?.filter(|s| !s.is_empty()).collect();
+    for seg in segs.into_iter().rev() {
+        let decoded = percent_decode_utf8(seg);
+        let raw_stem = strip_known_media_ext(&decoded);
+        if is_generic_stream_name(&raw_stem) {
+            continue;
+        }
+        let stem = raw_stem.replace('_', " ");
+        let clean = stem.trim();
+        if !is_generic_stream_name(clean) {
+            return Some(clean.to_string());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_name_filtering_and_url_derivation() {
+        assert!(is_generic_stream_name("Embed"));
+        assert!(is_generic_stream_name("index-v1-a1.m3u8"));
+        assert!(is_generic_stream_name("i3m1dlw0nt96_n"));
+        assert!(!is_generic_stream_name("SPSG-06-SEXTB NET-12152026-SV1"));
+        assert!(!is_generic_stream_name("GIGP-74 Galactic Investigator"));
+
+        assert_eq!(
+            derive_name_from_url("https://cdn.example.com/hls2/01/08876/i3m1dlw0nt96_n/index-v1-a1.m3u8?t=abc"),
+            None
+        );
+        assert_eq!(
+            derive_name_from_url("https://cdn.example.com/movies/Big_Buck_Bunny_1080p.mp4"),
+            Some("Big Buck Bunny 1080p".to_string())
+        );
+        assert_eq!(
+            parse_content_disposition_filename("attachment; filename=\"fallback.mp4\"; filename*=UTF-8''My%20Video%20HD.mp4"),
+            Some("My Video HD".to_string())
+        );
+    }
+}
