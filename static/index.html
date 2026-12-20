@@ -215,7 +215,7 @@
         gap: var(--space-3);
       }
 
-      @media (min-width: 1024px) {
+      @media (min-width: 1200px) {
         .header-inner {
           padding-inline: var(--space-5);
           display: grid;
@@ -365,6 +365,260 @@
 
       .tab-link.is-active .icon {
         color: var(--accent-bright);
+      }
+
+      .header-actions {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: var(--space-2);
+        flex-shrink: 0;
+      }
+
+      /* Notification bell button + session-only dropdown panel */
+      .notif-btn {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        inline-size: var(--control-h);
+        block-size: var(--control-h);
+        padding: 0;
+        border-radius: var(--radius-control);
+        background-color: var(--bg-recessed);
+        border: 1px solid var(--border-subtle);
+        color: var(--text-secondary);
+        cursor: pointer;
+        flex-shrink: 0;
+        transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+      }
+
+      .notif-btn:hover,
+      .notif-btn[aria-expanded="true"] {
+        color: var(--text-primary);
+        border-color: var(--border-strong);
+        background-color: var(--bg-elevated);
+      }
+
+      .notif-badge {
+        position: absolute;
+        inset-block-start: -4px;
+        inset-inline-end: -4px;
+        min-inline-size: 1.0625rem;
+        block-size: 1.0625rem;
+        padding-inline: 0.25rem;
+        border-radius: var(--radius-dot);
+        background-color: var(--accent);
+        color: var(--accent-ink);
+        border: 2px solid var(--bg-void);
+        font-family: var(--font-mono);
+        font-size: 0.625rem;
+        font-weight: 700;
+        line-height: 1;
+        font-variant-numeric: tabular-nums;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        pointer-events: none;
+      }
+
+      .notif-panel {
+        position: fixed;
+        inset: calc(var(--header-h) + env(safe-area-inset-top, 0px) + var(--space-2)) var(--space-3) auto var(--space-3);
+        margin: 0;
+        margin-inline: auto;
+        padding: 0;
+        inline-size: auto;
+        max-inline-size: 26rem;
+        max-block-size: min(65dvh, 26rem);
+        background-color: var(--bg-surface);
+        border: 1px solid var(--border-strong);
+        border-radius: var(--radius-panel);
+        color: var(--text-primary);
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        box-shadow: 0 18px 44px rgba(0, 0, 0, 0.78);
+      }
+
+      @media (min-width: 720px) {
+        .notif-panel {
+          inset: calc(var(--header-h) + var(--space-2)) var(--space-4) auto auto;
+          margin-inline: 0;
+          inline-size: min(23.5rem, calc(100dvw - 2rem));
+          max-inline-size: none;
+          max-block-size: min(27rem, calc(100dvh - 5.5rem));
+        }
+      }
+
+      .notif-panel[popover]:not(:is(:popover-open, .\:popover-open)) {
+        display: none;
+      }
+
+      .notif-panel:not([popover]) {
+        display: none;
+      }
+
+      .notif-panel.is-open-fallback {
+        display: flex;
+        z-index: 1200;
+      }
+
+      .notif-panel-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-2);
+        padding: var(--space-2) var(--space-3);
+        border-block-end: 1px solid var(--border-subtle);
+        background-color: var(--bg-recessed);
+        flex-shrink: 0;
+      }
+
+      .notif-panel-title-wrap {
+        display: flex;
+        align-items: center;
+        gap: var(--space-2);
+        min-inline-size: 0;
+      }
+
+      .notif-panel-title {
+        font-size: 0.8125rem;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+        color: var(--text-primary);
+      }
+
+      .notif-panel-count {
+        font-family: var(--font-mono);
+        font-size: 0.6875rem;
+        color: var(--text-muted);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .notif-panel-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-1);
+        flex-shrink: 0;
+      }
+
+      .notif-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        flex: 1 1 auto;
+      }
+
+      .notif-item {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        align-items: start;
+        gap: var(--space-2);
+        padding: 0.625rem var(--space-3);
+        border-block-end: 1px solid var(--border-subtle);
+        background-color: transparent;
+      }
+
+      .notif-item:last-child {
+        border-block-end: 0;
+      }
+
+      .notif-item.is-new {
+        background-color: rgba(16, 163, 127, 0.06);
+      }
+
+      .notif-tone-icon {
+        inline-size: 1.25rem;
+        block-size: 1.25rem;
+        border-radius: var(--radius-control);
+        display: grid;
+        place-items: center;
+        flex-shrink: 0;
+        margin-block-start: 1px;
+        background-color: var(--bg-elevated);
+        border: 1px solid var(--border-subtle);
+        color: var(--text-secondary);
+      }
+
+      .notif-tone-icon[data-tone="ok"] {
+        background-color: var(--accent-tint);
+        border-color: var(--accent-border);
+        color: var(--accent-bright);
+      }
+
+      .notif-tone-icon[data-tone="warn"] {
+        background-color: var(--warn-bg);
+        border-color: var(--warn-border);
+        color: var(--warn);
+      }
+
+      .notif-tone-icon[data-tone="danger"] {
+        background-color: var(--danger-bg);
+        border-color: var(--danger-border);
+        color: var(--danger-ink);
+      }
+
+      .notif-item-body {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-inline-size: 0;
+      }
+
+      .notif-item-msg {
+        font-size: 0.78125rem;
+        line-height: 1.4;
+        color: var(--text-primary);
+        overflow-wrap: anywhere;
+      }
+
+      .notif-item-meta {
+        display: flex;
+        align-items: center;
+        gap: var(--space-2);
+        font-family: var(--font-mono);
+        font-size: 0.6875rem;
+        color: var(--text-muted);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .notif-new-dot {
+        inline-size: 6px;
+        block-size: 6px;
+        border-radius: var(--radius-dot);
+        background-color: var(--accent-bright);
+        flex-shrink: 0;
+      }
+
+      .notif-empty {
+        padding: var(--space-6) var(--space-4);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        gap: 4px;
+        color: var(--text-muted);
+        font-size: 0.78125rem;
+      }
+
+      .notif-empty strong {
+        font-weight: 500;
+        color: var(--text-secondary);
+      }
+
+      .notif-panel-foot {
+        padding: 0.375rem var(--space-3);
+        border-block-start: 1px solid var(--border-subtle);
+        background-color: var(--bg-void);
+        font-size: 0.6875rem;
+        color: var(--text-muted);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-shrink: 0;
       }
 
       /* Desktop utility actions */
@@ -2104,6 +2358,128 @@
         font-family: var(--font-sans) !important;
       }
 
+      .art-video-player .art-notice .art-notice-inner {
+        background-color: rgba(10, 10, 10, 0.9);
+        border: 1px solid var(--border-strong);
+        border-radius: var(--radius-control);
+        color: var(--text-primary);
+        font-family: var(--font-mono);
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        padding: 4px 10px;
+      }
+
+      .player-stage:focus {
+        outline: none;
+      }
+
+      .player-stage:focus-visible {
+        border-color: var(--border-strong);
+      }
+
+      .nh-player-osd {
+        position: absolute;
+        inset-block-start: var(--space-3);
+        inset-inline-start: var(--space-3);
+        z-index: 65;
+        pointer-events: none;
+        padding: 4px 10px;
+        border-radius: var(--radius-control);
+        background-color: rgba(10, 10, 10, 0.9);
+        border: 1px solid var(--border-strong);
+        color: var(--text-primary);
+        font-family: var(--font-mono);
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        line-height: 1.4;
+      }
+
+      .nh-shortcuts {
+        position: absolute;
+        inset: var(--space-3);
+        z-index: 80;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        pointer-events: none;
+      }
+
+      .nh-shortcuts-card {
+        pointer-events: auto;
+        inline-size: min(34rem, 100%);
+        max-block-size: 100%;
+        overflow-y: auto;
+        padding: var(--space-3) var(--space-4);
+        border-radius: var(--radius-card);
+        background-color: rgba(10, 10, 10, 0.95);
+        border: 1px solid var(--border-strong);
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.78);
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-3);
+      }
+
+      .nh-shortcuts-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-2);
+        padding-block-end: var(--space-2);
+        border-block-end: 1px solid var(--border-subtle);
+      }
+
+      .nh-shortcuts-title {
+        font-size: 0.8125rem;
+        font-weight: 600;
+        color: var(--text-primary);
+        letter-spacing: -0.01em;
+      }
+
+      .nh-shortcuts-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: var(--space-2) var(--space-4);
+        margin: 0;
+      }
+
+      @media (max-width: 520px) {
+        .nh-shortcuts-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      .nh-shortcut-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-2);
+        font-size: 0.75rem;
+        color: var(--text-secondary);
+      }
+
+      .nh-shortcut-keys {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        flex-shrink: 0;
+      }
+
+      .nh-kbd {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-inline-size: 20px;
+        block-size: 20px;
+        padding-inline: 5px;
+        border-radius: 4px;
+        background-color: var(--bg-elevated);
+        border: 1px solid var(--border-strong);
+        color: var(--text-primary);
+        font-family: var(--font-mono);
+        font-size: 11px;
+        line-height: 1;
+      }
+
       .dialog-video {
         inline-size: 100%;
         block-size: auto;
@@ -2172,47 +2548,118 @@
         line-height: 1.5;
       }
 
+      /* Responsive toast stack: top-center sheet on mobile, bottom-right stack on desktop */
       .toast-region {
         position: fixed;
-        inset-block-end: var(--space-4);
-        inset-inline-end: var(--space-4);
+        inset: calc(var(--header-h) + env(safe-area-inset-top, 0px) + var(--space-2)) var(--space-3) auto var(--space-3);
+        margin: 0;
+        margin-inline: auto;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        overflow: visible;
         z-index: 1300;
+        inline-size: auto;
+        max-inline-size: 26rem;
         display: flex;
-        flex-direction: column;
-        align-items: flex-end;
-        gap: var(--space-2);
+        flex-direction: column-reverse;
+        align-items: stretch;
+        gap: 0.375rem;
         pointer-events: none;
-        max-inline-size: calc(100dvw - 2rem);
+      }
+
+      .toast-region[popover]:not(:is(:popover-open, .\:popover-open)) {
+        display: none;
+      }
+
+      @media (min-width: 720px) {
+        .toast-region {
+          inset: auto var(--space-5) calc(var(--space-5) + env(safe-area-inset-bottom, 0px)) auto;
+          margin-inline: 0;
+          inline-size: min(22.5rem, calc(100dvw - 2.5rem));
+          max-inline-size: none;
+          flex-direction: column;
+          gap: var(--space-2);
+        }
       }
 
       .toast-card {
         position: relative;
-        inset: auto;
         margin: 0;
         pointer-events: auto;
-        max-inline-size: 23rem;
-        padding: var(--space-2) var(--space-3);
+        inline-size: 100%;
+        padding: 0.5rem 0.625rem;
         background-color: var(--bg-elevated);
         color: var(--text-primary);
         border: 1px solid var(--border-strong);
+        border-inline-start: 3px solid var(--border-hover);
         border-radius: var(--radius-card);
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--space-3);
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        align-items: start;
+        gap: 0.5rem;
         font-size: 0.75rem;
-        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6);
+        line-height: 1.4;
+        box-shadow: 0 12px 30px rgba(0, 0, 0, 0.72);
+        opacity: 0;
+        transform: translateY(-8px);
+        transition: opacity 160ms ease, transform 160ms ease;
+        transition-behavior: allow-discrete;
       }
 
-      .toast-card[popover]:not(:is(:popover-open, .\:popover-open)) {
-        display: none;
+      @media (min-width: 720px) {
+        .toast-card {
+          padding: 0.625rem 0.75rem;
+          gap: 0.625rem;
+          font-size: 0.8125rem;
+          transform: translateY(8px);
+        }
       }
 
-      .toast-card[data-tone="ok"] { border-color: var(--accent-border); }
+      .toast-card.is-visible {
+        opacity: 1;
+        transform: translateY(0);
+      }
+
+      .toast-card.is-leaving {
+        opacity: 0;
+        transform: translateY(-6px);
+      }
+
+      @media (min-width: 720px) {
+        .toast-card.is-leaving {
+          transform: translateY(6px);
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .toast-card {
+          transition: none;
+          transform: none;
+        }
+        .toast-card.is-leaving {
+          transform: none;
+        }
+      }
+
+      .toast-card[data-tone="ok"] {
+        border-inline-start-color: var(--accent);
+      }
+
+      .toast-card[data-tone="warn"] {
+        border-inline-start-color: var(--warn);
+      }
+
       .toast-card[data-tone="danger"] {
-        border-color: var(--danger-border);
-        background-color: #180C0C;
+        border-inline-start-color: var(--danger);
+        background-color: #160B0B;
         color: var(--danger-ink);
+      }
+
+      .toast-msg {
+        min-inline-size: 0;
+        overflow-wrap: anywhere;
+        align-self: center;
       }
 
       .toast-close {
@@ -2232,6 +2679,13 @@
       .toast-close:hover {
         color: var(--text-primary);
         background-color: var(--bg-active);
+      }
+
+      @media (pointer: coarse) {
+        .toast-close {
+          inline-size: 2rem;
+          block-size: 2rem;
+        }
       }
 
       /* Coarse touch targets (iOS Safari / mobile phones) */
@@ -2306,33 +2760,69 @@
         </div>
       </nav>
 
-      <!-- Desktop Right Utility Cluster -->
-      <div class="header-utils-desktop">
-        <button id="vpn-modal-btn" type="button" class="btn btn--ghost" hidden>
-          <svg class="icon icon--sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+      <!-- Right Controls: Notifications + Desktop Utilities + Mobile Menu -->
+      <div class="header-actions">
+        <button id="notif-btn" type="button" class="notif-btn" popovertarget="notif-panel" aria-controls="notif-panel" aria-expanded="false" aria-label="Notifications" title="Notifications">
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
+            <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
           </svg>
-          <span>WireGuard</span>
+          <span id="notif-badge" class="notif-badge" hidden>0</span>
         </button>
-        <a class="btn btn--ghost" href="/api/userscript" download="nesthub-hls.user.js">
-          <svg class="icon icon--sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>
-          </svg>
-          <span>Userscript</span>
-        </a>
-        <button id="logout-btn" type="button" class="btn btn--secondary">Sign Out</button>
-      </div>
 
-      <!-- Mobile Menu Button -->
-      <button id="mobile-menu-btn" type="button" class="mobile-menu-btn" popovertarget="mobile-drawer" aria-controls="mobile-drawer" aria-label="Open menu">
-        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-          <line x1="4" y1="6" x2="20" y2="6"/>
-          <line x1="4" y1="12" x2="20" y2="12"/>
-          <line x1="4" y1="18" x2="20" y2="18"/>
-        </svg>
-      </button>
+        <!-- Desktop Right Utility Cluster -->
+        <div class="header-utils-desktop">
+          <button id="vpn-modal-btn" type="button" class="btn btn--ghost" hidden>
+            <svg class="icon icon--sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            </svg>
+            <span>WireGuard</span>
+          </button>
+          <a class="btn btn--ghost" href="/api/userscript" download="nesthub-hls.user.js">
+            <svg class="icon icon--sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>
+            </svg>
+            <span>Userscript</span>
+          </a>
+          <button id="logout-btn" type="button" class="btn btn--secondary">Sign Out</button>
+        </div>
+
+        <!-- Mobile Menu Button -->
+        <button id="mobile-menu-btn" type="button" class="mobile-menu-btn" popovertarget="mobile-drawer" aria-controls="mobile-drawer" aria-label="Open menu">
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <line x1="4" y1="6" x2="20" y2="6"/>
+            <line x1="4" y1="12" x2="20" y2="12"/>
+            <line x1="4" y1="18" x2="20" y2="18"/>
+          </svg>
+        </button>
+      </div>
     </div>
   </header>
+
+  <!-- Session-Only Notification List Popover (Last 10 Items) -->
+  <section id="notif-panel" class="notif-panel" popover="auto" aria-labelledby="notif-panel-title">
+    <div class="notif-panel-head">
+      <div class="notif-panel-title-wrap">
+        <h2 id="notif-panel-title" class="notif-panel-title">Notifications</h2>
+        <span id="notif-panel-count" class="notif-panel-count">0 / 10</span>
+      </div>
+      <div class="notif-panel-actions">
+        <button id="notif-clear-btn" type="button" class="btn btn--ghost btn--sm" disabled>Clear</button>
+        <button id="notif-close-btn" type="button" class="btn btn--ghost btn--icon btn--sm" aria-label="Close notifications">
+          <svg class="icon icon--sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" x2="6" y1="6" y2="18"/><line x1="6" x2="18" y1="6" y2="18"/></svg>
+        </button>
+      </div>
+    </div>
+    <ul id="notif-list" class="notif-list"></ul>
+    <div id="notif-empty" class="notif-empty">
+      <strong>No notifications yet</strong>
+      <span>Events from this browser session appear here.</span>
+    </div>
+    <div class="notif-panel-foot">
+      <span>Last 10 items</span>
+      <span>Session only</span>
+    </div>
+  </section>
 
   <!-- Mobile Secondary Actions Drawer -->
   <nav id="mobile-drawer" class="mobile-drawer" popover="auto" aria-label="Utilities menu">
@@ -2779,14 +3269,44 @@
         <h2 id="player-title" class="dialog-title">Media Preview</h2>
         <span id="player-sprite-badge" class="badge" hidden></span>
       </div>
-      <button id="player-close" type="button" class="btn btn--ghost btn--icon btn--sm" aria-label="Close preview" autofocus>
-        <svg class="icon icon--sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" x2="6" y1="6" y2="18"/><line x1="6" x2="18" y1="6" y2="18"/></svg>
-      </button>
+      <div class="tool-cluster">
+        <button id="player-shortcuts-btn" type="button" class="btn btn--ghost btn--icon btn--sm" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" aria-pressed="false" aria-controls="player-shortcuts">
+          <svg class="icon icon--sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.25a2.5 2.5 0 0 1 4.75 1c0 1.5-2.25 1.75-2.25 3.25"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg>
+        </button>
+        <button id="player-close" type="button" class="btn btn--ghost btn--icon btn--sm" aria-label="Close preview">
+          <svg class="icon icon--sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" x2="6" y1="6" y2="18"/><line x1="6" x2="18" y1="6" y2="18"/></svg>
+        </button>
+      </div>
     </div>
     <div class="dialog-body">
-      <div id="player-stage" class="player-stage">
+      <div id="player-stage" class="player-stage" tabindex="-1">
         <div id="player-art-mount" class="artplayer-container" hidden></div>
         <video id="player-video" class="dialog-video" controls playsinline preload="metadata" width="960" height="540" hidden></video>
+        <div id="player-osd" class="nh-player-osd" role="status" aria-live="polite" hidden></div>
+        <div id="player-shortcuts" class="nh-shortcuts" role="region" aria-label="Keyboard shortcuts" hidden>
+          <div class="nh-shortcuts-card">
+            <div class="nh-shortcuts-head">
+              <span class="nh-shortcuts-title">Keyboard Shortcuts</span>
+              <button id="player-shortcuts-close" type="button" class="btn btn--ghost btn--icon btn--sm" aria-label="Close shortcuts">
+                <svg class="icon icon--sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" x2="6" y1="6" y2="18"/><line x1="6" x2="18" y1="6" y2="18"/></svg>
+              </button>
+            </div>
+            <div class="nh-shortcuts-grid">
+              <div class="nh-shortcut-row"><span>Play / pause</span><span class="nh-shortcut-keys"><kbd class="nh-kbd">Space</kbd><kbd class="nh-kbd">K</kbd></span></div>
+              <div class="nh-shortcut-row"><span>Fullscreen</span><span class="nh-shortcut-keys"><kbd class="nh-kbd">F</kbd></span></div>
+              <div class="nh-shortcut-row"><span>Theater mode</span><span class="nh-shortcut-keys"><kbd class="nh-kbd">T</kbd></span></div>
+              <div class="nh-shortcut-row"><span>Mute / unmute</span><span class="nh-shortcut-keys"><kbd class="nh-kbd">M</kbd></span></div>
+              <div class="nh-shortcut-row"><span>Seek −5s / +5s</span><span class="nh-shortcut-keys"><kbd class="nh-kbd">←</kbd><kbd class="nh-kbd">→</kbd></span></div>
+              <div class="nh-shortcut-row"><span>Seek −10s / +10s</span><span class="nh-shortcut-keys"><kbd class="nh-kbd">J</kbd><kbd class="nh-kbd">L</kbd></span></div>
+              <div class="nh-shortcut-row"><span>Jump 0% – 90%</span><span class="nh-shortcut-keys"><kbd class="nh-kbd">0</kbd><span>–</span><kbd class="nh-kbd">9</kbd></span></div>
+              <div class="nh-shortcut-row"><span>Start / end</span><span class="nh-shortcut-keys"><kbd class="nh-kbd">Home</kbd><kbd class="nh-kbd">End</kbd></span></div>
+              <div class="nh-shortcut-row"><span>Volume ±5%</span><span class="nh-shortcut-keys"><kbd class="nh-kbd">↑</kbd><kbd class="nh-kbd">↓</kbd></span></div>
+              <div class="nh-shortcut-row"><span>Playback speed</span><span class="nh-shortcut-keys"><kbd class="nh-kbd">&lt;</kbd><kbd class="nh-kbd">&gt;</kbd></span></div>
+              <div class="nh-shortcut-row"><span>Frame step</span><span class="nh-shortcut-keys"><kbd class="nh-kbd">,</kbd><kbd class="nh-kbd">.</kbd></span></div>
+              <div class="nh-shortcut-row"><span>Toggle this sheet</span><span class="nh-shortcut-keys"><kbd class="nh-kbd">?</kbd></span></div>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
     <div class="dialog-foot dialog-foot--split">
@@ -2890,7 +3410,9 @@
     </form>
   </dialog>
 
-  <div id="toast-region" class="toast-region" role="region" aria-label="Notifications"></div>
+  <div id="toast-region" class="toast-region" popover="manual" role="region" aria-label="Notifications"></div>
+  <p class="visually-hidden">Notification announcements</p>
+  <div id="notif-announcer" class="visually-hidden" aria-live="polite"></div>
 
   <script>
     (() => {
@@ -2954,7 +3476,10 @@
         chevron: () => makeIcon([['polyline', { points: '6 9 12 15 18 9' }]], 'icon icon--sm csel-chevron'),
         close: () => makeIcon([['line', { x1: 18, x2: 6, y1: 6, y2: 18 }], ['line', { x1: 6, x2: 18, y1: 6, y2: 18 }]]),
         eye: () => makeIcon(['M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z', ['circle', { cx: 12, cy: 12, r: 3 }]]),
-        xRemove: () => makeIcon([['line', { x1: 18, x2: 6, y1: 6, y2: 18 }], ['line', { x1: 6, x2: 18, y1: 6, y2: 18 }]])
+        xRemove: () => makeIcon([['line', { x1: 18, x2: 6, y1: 6, y2: 18 }], ['line', { x1: 6, x2: 18, y1: 6, y2: 18 }]]),
+        warn: () => makeIcon([['path', { d: 'M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z' }], ['line', { x1: 12, x2: 12, y1: 9, y2: 13 }], ['line', { x1: 12, x2: 12.01, y1: 17, y2: 17 }]], 'icon icon--sm'),
+        alert: () => makeIcon([['circle', { cx: 12, cy: 12, r: 9 }], ['line', { x1: 12, x2: 12, y1: 8, y2: 12 }], ['line', { x1: 12, x2: 12.01, y1: 16, y2: 16 }]], 'icon icon--sm'),
+        info: () => makeIcon([['circle', { cx: 12, cy: 12, r: 9 }], ['line', { x1: 12, x2: 12, y1: 16, y2: 12 }], ['line', { x1: 12, x2: 12.01, y1: 8, y2: 8 }]], 'icon icon--sm')
       };
 
       const supportsPopover = Object.hasOwn(HTMLElement.prototype, 'popover');
@@ -3198,46 +3723,336 @@
       }, true);
 
       // =====================================================================
-      // TOASTS & DIALOG FALLBACKS
+      // BROWSER-SIDE NOTIFICATIONS (LAST 10 IN-MEMORY) & RESPONSIVE TOASTS
       // =====================================================================
+      const NOTIF_LIMIT = 10;
+      const NOTIF_DESKTOP_MQ = window.matchMedia('(min-width: 720px)');
+      const REDUCED_MOTION_MQ = window.matchMedia('(prefers-reduced-motion: reduce)');
       const toastRegion = document.getElementById('toast-region');
-      const announcer = el('div', { className: 'visually-hidden', 'aria-live': 'polite' });
-      document.body.append(announcer);
+      const announcer = document.getElementById('notif-announcer');
+      const notifBtn = document.getElementById('notif-btn');
+      const notifBadge = document.getElementById('notif-badge');
+      const notifPanel = document.getElementById('notif-panel');
+      const notifPanelCount = document.getElementById('notif-panel-count');
+      const notifClearBtn = document.getElementById('notif-clear-btn');
+      const notifCloseBtn = document.getElementById('notif-close-btn');
+      const notifList = document.getElementById('notif-list');
+      const notifEmpty = document.getElementById('notif-empty');
+
+      // Pure in-memory session list (never stored in localStorage/sessionStorage/server)
+      let notifHistory = [];
+      let notifSeq = 0;
+      let notifJustReadIds = new Set();
+      let notifAgeTimer = null;
+      let deferredToasts = [];
+      let flushTimer = null;
+
+      if (!supportsPopover && toastRegion) toastRegion.removeAttribute('popover');
+      if (!supportsPopover && notifPanel) notifPanel.removeAttribute('popover');
 
       const announcePolite = (msg) => {
         if (!msg) return;
+        if (typeof document.ariaNotify === 'function') {
+          try { document.ariaNotify(msg); return; } catch (_) {}
+        }
+        if (!announcer) return;
         announcer.textContent = '';
         setTimeout(() => { announcer.textContent = msg; }, 40);
       };
 
-      const showToast = (msg, tone = 'neutral') => {
-        if (!toastRegion) return;
-        const closeBtn = el('button', { type: 'button', className: 'toast-close', 'aria-label': 'Dismiss' }, [ICONS.close()]);
-        const toast = el('div', { className: 'toast-card', dataset: { tone } }, [el('span', { textContent: msg }), closeBtn]);
-        if (supportsPopover) toast.setAttribute('popover', 'manual');
+      const makeToneIcon = (tone) => {
+        const icon = tone === 'ok'
+          ? makeIcon([['polyline', { points: '20 6 9 17 4 12' }]], 'icon icon--sm')
+          : tone === 'warn'
+            ? ICONS.warn()
+            : tone === 'danger'
+              ? ICONS.alert()
+              : ICONS.info();
+        return el('span', { className: 'notif-tone-icon', dataset: { tone }, 'aria-hidden': 'true' }, [icon]);
+      };
 
-        let timer;
-        const closeToast = () => {
-          clearTimeout(timer);
-          if (supportsPopover && toast.matches(':popover-open')) {
-            try { toast.hidePopover(); } catch (_) {}
-          }
+      const formatRelativeTime = (ts) => {
+        const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+        if (diffSec < 10) return 'just now';
+        if (diffSec < 60) return `${diffSec}s ago`;
+        const mins = Math.floor(diffSec / 60);
+        if (mins < 60) return `${mins}m ago`;
+        const hrs = Math.floor(mins / 60);
+        if (hrs < 24) return `${hrs}h ago`;
+        return `${Math.floor(hrs / 24)}d ago`;
+      };
+
+      const isNotifPanelOpen = () => (
+        notifPanel && (supportsPopover ? notifPanel.matches(':popover-open') : notifPanel.classList.contains('is-open-fallback'))
+      );
+
+      const updateNotifBadge = () => {
+        const unread = notifHistory.reduce((n, item) => n + (item.read ? 0 : 1), 0);
+        if (notifBadge) {
+          notifBadge.hidden = unread === 0;
+          notifBadge.textContent = String(Math.min(NOTIF_LIMIT, unread));
+        }
+        if (notifBtn) {
+          notifBtn.setAttribute('aria-label', unread > 0 ? `Notifications (${unread} unread)` : 'Notifications');
+        }
+        if (notifPanelCount) {
+          notifPanelCount.textContent = `${notifHistory.length} / ${NOTIF_LIMIT}`;
+        }
+        if (notifClearBtn) {
+          notifClearBtn.disabled = notifHistory.length === 0;
+        }
+      };
+
+      const renderNotifList = () => {
+        if (!notifList || !notifEmpty) return;
+        notifList.textContent = '';
+        if (!notifHistory.length) {
+          notifList.hidden = true;
+          notifEmpty.hidden = false;
+          updateNotifBadge();
+          return;
+        }
+        notifEmpty.hidden = true;
+        notifList.hidden = false;
+        const frag = document.createDocumentFragment();
+        for (const item of notifHistory) {
+          const isNew = !item.read || notifJustReadIds.has(item.id);
+          const metaChildren = [];
+          if (isNew) metaChildren.push(el('span', { className: 'notif-new-dot', 'aria-label': 'Unread' }));
+          metaChildren.push(el('span', { textContent: formatRelativeTime(item.ts) }));
+          const row = el('li', { className: `notif-item${isNew ? ' is-new' : ''}` }, [
+            makeToneIcon(item.tone),
+            el('div', { className: 'notif-item-body' }, [
+              el('span', { className: 'notif-item-msg', textContent: item.msg }),
+              el('div', { className: 'notif-item-meta' }, metaChildren)
+            ])
+          ]);
+          frag.append(row);
+        }
+        notifList.append(frag);
+        updateNotifBadge();
+      };
+
+      const positionNotifPanel = () => {
+        if (!notifPanel || !notifBtn) return;
+        if (!NOTIF_DESKTOP_MQ.matches) {
+          notifPanel.style.top = '';
+          notifPanel.style.right = '';
+          notifPanel.style.left = '';
+          return;
+        }
+        const r = notifBtn.getBoundingClientRect();
+        const top = Math.max(8, Math.round(r.bottom + 8));
+        const right = Math.max(12, Math.round(window.innerWidth - r.right));
+        notifPanel.style.top = `${top}px`;
+        notifPanel.style.right = `${right}px`;
+        notifPanel.style.left = 'auto';
+      };
+
+      const closeNotifPanel = () => {
+        if (!notifPanel) return;
+        if (supportsPopover && notifPanel.matches(':popover-open')) {
+          try { notifPanel.hidePopover(); } catch (_) {}
+        }
+        notifPanel.classList.remove('is-open-fallback');
+        onNotifPanelToggle(false);
+      };
+
+      const onNotifPanelToggle = (open) => {
+        if (notifBtn) notifBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        clearInterval(notifAgeTimer);
+        notifAgeTimer = null;
+        if (open) {
+          positionNotifPanel();
+          notifJustReadIds = new Set(notifHistory.filter((i) => !i.read).map((i) => i.id));
+          notifHistory.forEach((i) => { i.read = true; });
+          renderNotifList();
+          notifAgeTimer = setInterval(renderNotifList, 30000);
+        } else {
+          notifJustReadIds.clear();
+          updateNotifBadge();
+        }
+      };
+
+      if (notifPanel && notifBtn) {
+        if (supportsPopover) {
+          notifPanel.addEventListener('toggle', (e) => {
+            onNotifPanelToggle(e.newState === 'open');
+          });
+        } else {
+          notifBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const willOpen = !notifPanel.classList.contains('is-open-fallback');
+            closeMobileDrawer();
+            notifPanel.classList.toggle('is-open-fallback', willOpen);
+            onNotifPanelToggle(willOpen);
+          });
+          document.addEventListener('pointerdown', (e) => {
+            if (isNotifPanelOpen() && !notifPanel.contains(e.target) && !notifBtn.contains(e.target)) {
+              closeNotifPanel();
+            }
+          });
+          document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && isNotifPanelOpen()) {
+              closeNotifPanel();
+              notifBtn.focus();
+            }
+          });
+        }
+        notifCloseBtn?.addEventListener('click', () => {
+          closeNotifPanel();
+          notifBtn.focus();
+        });
+        notifClearBtn?.addEventListener('click', () => {
+          notifHistory = [];
+          notifJustReadIds.clear();
+          renderNotifList();
+        });
+        window.addEventListener('resize', () => {
+          if (isNotifPanelOpen()) positionNotifPanel();
+        });
+        renderNotifList();
+      }
+
+      const syncToastRegionVisibility = () => {
+        if (!toastRegion || !supportsPopover) return;
+        const hasCards = toastRegion.children.length > 0;
+        const isOpen = toastRegion.matches(':popover-open');
+        if (hasCards && !isOpen) {
+          try { toastRegion.showPopover(); } catch (_) {}
+        } else if (!hasCards && isOpen) {
+          try { toastRegion.hidePopover(); } catch (_) {}
+        }
+      };
+
+      const getMaxVisibleToasts = () => (NOTIF_DESKTOP_MQ.matches ? 3 : 2);
+
+      const dismissToastEl = (toast, restoreFocus = false) => {
+        if (!toast || toast.dataset.closing === '1') return;
+        toast.dataset.closing = '1';
+        if (typeof toast._clearTimer === 'function') toast._clearTimer();
+
+        const hadFocus = toast.contains(document.activeElement);
+        let nextFocusTarget = null;
+        if (restoreFocus && hadFocus && toastRegion) {
+          const others = Array.from(toastRegion.querySelectorAll('.toast-card'))
+            .filter((n) => n !== toast && n.dataset.closing !== '1');
+          nextFocusTarget = others[0]?.querySelector('.toast-close') || toast._prevFocus || null;
+        }
+
+        const finalize = () => {
           toast.remove();
+          syncToastRegionVisibility();
+          if (nextFocusTarget && document.contains(nextFocusTarget) && typeof nextFocusTarget.focus === 'function') {
+            try { nextFocusTarget.focus({ preventScroll: true }); } catch (_) {}
+          }
         };
+
+        if (REDUCED_MOTION_MQ.matches) {
+          finalize();
+        } else {
+          toast.classList.remove('is-visible');
+          toast.classList.add('is-leaving');
+          setTimeout(finalize, 170);
+        }
+      };
+
+      const mountToastCard = (msg, tone = 'neutral') => {
+        if (!toastRegion) return;
+        const maxVisible = getMaxVisibleToasts();
+        const active = Array.from(toastRegion.querySelectorAll('.toast-card')).filter((n) => n.dataset.closing !== '1');
+        while (active.length >= maxVisible) {
+          const oldest = active.shift();
+          dismissToastEl(oldest, false);
+        }
+
+        const closeBtn = el('button', { type: 'button', className: 'toast-close', 'aria-label': 'Dismiss notification' }, [ICONS.close()]);
+        const toast = el('div', { className: 'toast-card', dataset: { tone } }, [
+          makeToneIcon(tone),
+          el('span', { className: 'toast-msg', textContent: msg }),
+          closeBtn
+        ]);
+        toast._prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+        let timer = null;
+        let hovered = false;
+        let focused = false;
+        const durationMs = tone === 'danger' ? 5200 : (NOTIF_DESKTOP_MQ.matches ? 3600 : 3200);
+        const clearTimer = () => { clearTimeout(timer); timer = null; };
         const schedule = () => {
-          clearTimeout(timer);
-          timer = setTimeout(closeToast, 3400);
+          clearTimer();
+          if (!hovered && !focused && toast.dataset.closing !== '1') {
+            timer = setTimeout(() => dismissToastEl(toast, false), durationMs);
+          }
         };
-        closeBtn.addEventListener('click', closeToast);
-        toast.addEventListener('mouseenter', () => clearTimeout(timer));
-        toast.addEventListener('mouseleave', schedule);
+        toast._clearTimer = clearTimer;
+
+        closeBtn.addEventListener('click', () => dismissToastEl(toast, true));
+        toast.addEventListener('mouseenter', () => { hovered = true; clearTimer(); });
+        toast.addEventListener('mouseleave', () => { hovered = false; schedule(); });
+        toast.addEventListener('focusin', () => { focused = true; clearTimer(); });
+        toast.addEventListener('focusout', (e) => {
+          if (!toast.contains(e.relatedTarget)) {
+            focused = false;
+            schedule();
+          }
+        });
+
         toastRegion.append(toast);
-        if (supportsPopover && typeof toast.showPopover === 'function') {
-          try { toast.showPopover(); } catch (_) {}
+        syncToastRegionVisibility();
+        if (REDUCED_MOTION_MQ.matches) {
+          toast.classList.add('is-visible');
+        } else {
+          requestAnimationFrame(() => toast.classList.add('is-visible'));
         }
         announcePolite(msg);
         schedule();
       };
+
+      const recordNotification = (msg, tone = 'neutral') => {
+        const panelOpen = isNotifPanelOpen();
+        const entry = {
+          id: ++notifSeq,
+          msg: String(msg),
+          tone,
+          ts: Date.now(),
+          read: panelOpen
+        };
+        if (panelOpen) notifJustReadIds.add(entry.id);
+        notifHistory.unshift(entry);
+        if (notifHistory.length > NOTIF_LIMIT) notifHistory.length = NOTIF_LIMIT;
+        renderNotifList();
+      };
+
+      const showToast = (msg, tone = 'neutral') => {
+        if (!msg) return;
+        const cleanTone = (tone === 'ok' || tone === 'warn' || tone === 'danger') ? tone : 'neutral';
+        recordNotification(msg, cleanTone);
+
+        // Do not cover the open notification panel on mobile (item is already visible at top of list)
+        if (isNotifPanelOpen() && !NOTIF_DESKTOP_MQ.matches) {
+          announcePolite(msg);
+          return;
+        }
+        // Do not surface floating toasts behind an open modal dialog; queue until dismissed
+        if (document.querySelector('dialog[open]')) {
+          deferredToasts.push({ msg: String(msg), tone: cleanTone });
+          if (deferredToasts.length > 3) deferredToasts.shift();
+          return;
+        }
+        mountToastCard(String(msg), cleanTone);
+      };
+
+      document.addEventListener('close', (e) => {
+        if (!(e.target instanceof HTMLDialogElement)) return;
+        clearTimeout(flushTimer);
+        flushTimer = setTimeout(() => {
+          if (document.querySelector('dialog[open]') || !deferredToasts.length) return;
+          const batch = deferredToasts.slice(-getMaxVisibleToasts());
+          deferredToasts = [];
+          batch.forEach((item) => mountToastCard(item.msg, item.tone));
+        }, 160);
+      }, true);
 
       if (!('closedBy' in HTMLDialogElement.prototype)) {
         const outside = (e, dlg) => {
@@ -3804,13 +4619,290 @@
       const playerPath = document.getElementById('player-path');
       const playerDownload = document.getElementById('player-download');
       const playerSpriteBadge = document.getElementById('player-sprite-badge');
+      const playerOsd = document.getElementById('player-osd');
+      const playerShortcuts = document.getElementById('player-shortcuts');
+      const playerShortcutsBtn = document.getElementById('player-shortcuts-btn');
+      const playerShortcutsClose = document.getElementById('player-shortcuts-close');
 
       const ARTPLAYER_CDN = 'https://cdn.jsdelivr.net/npm/artplayer@5.4.0/dist/artplayer.js';
+      const PLAYER_SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
       let artLoadPromise = null;
       let artInstance = null;
       let thumbPollTimer = null;
       let spriteController = null;
       let playerSessionId = 0;
+      let playerOsdTimer = null;
+      let lastNonZeroVolume = 1;
+      let playerHotkeysBound = false;
+
+      const setShortcutsOpen = (open) => {
+        playerShortcuts.hidden = !open;
+        playerShortcutsBtn.setAttribute('aria-pressed', open ? 'true' : 'false');
+      };
+
+      const mountShortcutsHost = (hostEl) => {
+        if (hostEl && playerShortcuts.parentNode !== hostEl) {
+          hostEl.append(playerShortcuts);
+        }
+      };
+
+      playerShortcuts.addEventListener('click', (e) => e.stopPropagation());
+      playerShortcuts.addEventListener('dblclick', (e) => e.stopPropagation());
+      playerShortcutsBtn.addEventListener('click', () => setShortcutsOpen(playerShortcuts.hidden));
+      playerShortcutsClose.addEventListener('click', () => {
+        setShortcutsOpen(false);
+        playerStage.focus({ preventScroll: true });
+      });
+
+      const showPlayerOsd = (msg) => {
+        if (artInstance && artInstance.notice) {
+          try {
+            artInstance.notice.show = msg;
+            return;
+          } catch (_) {}
+        }
+        clearTimeout(playerOsdTimer);
+        playerOsd.textContent = msg;
+        playerOsd.hidden = false;
+        playerOsdTimer = setTimeout(() => { playerOsd.hidden = true; }, 950);
+      };
+
+      const getActiveMedia = () => {
+        if (artInstance) {
+          return {
+            isArt: true,
+            get paused() { return !artInstance.playing; },
+            get currentTime() { return Number(artInstance.currentTime) || 0; },
+            set currentTime(t) { artInstance.currentTime = t; },
+            get duration() { return Number(artInstance.duration) || 0; },
+            get volume() { return Number(artInstance.volume) || 0; },
+            set volume(v) { artInstance.volume = v; },
+            get muted() { return Boolean(artInstance.muted); },
+            set muted(m) { artInstance.muted = m; },
+            get playbackRate() { return Number(artInstance.playbackRate) || 1; },
+            set playbackRate(r) { artInstance.playbackRate = r; },
+            togglePlay() { artInstance.toggle(); },
+            pause() { artInstance.pause(); }
+          };
+        }
+        if (!playerVideo.hidden) {
+          return {
+            isArt: false,
+            get paused() { return playerVideo.paused; },
+            get currentTime() { return Number(playerVideo.currentTime) || 0; },
+            set currentTime(t) { playerVideo.currentTime = t; },
+            get duration() { return Number(playerVideo.duration) || 0; },
+            get volume() { return Number(playerVideo.volume) || 0; },
+            set volume(v) { playerVideo.volume = v; },
+            get muted() { return Boolean(playerVideo.muted); },
+            set muted(m) { playerVideo.muted = m; },
+            get playbackRate() { return Number(playerVideo.playbackRate) || 1; },
+            set playbackRate(r) { playerVideo.playbackRate = r; },
+            togglePlay() {
+              if (playerVideo.paused) playerVideo.play().catch(() => {});
+              else playerVideo.pause();
+            },
+            pause() { playerVideo.pause(); }
+          };
+        }
+        return null;
+      };
+
+      const seekMediaTo = (media, target, label) => {
+        const dur = media.duration;
+        if (!Number.isFinite(dur) || dur <= 0) return;
+        const clamped = Math.max(0, Math.min(dur, target));
+        media.currentTime = clamped;
+        showPlayerOsd(`${label} · ${formatDuration(clamped)}`);
+      };
+
+      const toggleMediaFullscreen = () => {
+        if (artInstance) {
+          try {
+            artInstance.fullscreen = !artInstance.fullscreen;
+          } catch (_) {}
+          return;
+        }
+        if (document.fullscreenElement) {
+          document.exitFullscreen?.().catch(() => {});
+        } else {
+          playerVideo.requestFullscreen?.().catch(() => {
+            playerStage.requestFullscreen?.().catch(() => {});
+          });
+        }
+      };
+
+      const handlePlayerKeydown = (e) => {
+        if (!playerDialog.open) return;
+
+        if (e.key === 'Escape') {
+          if (!playerShortcuts.hidden) {
+            e.preventDefault();
+            e.stopPropagation();
+            setShortcutsOpen(false);
+            return;
+          }
+          if (artInstance?.fullscreenWeb) {
+            e.preventDefault();
+            e.stopPropagation();
+            artInstance.fullscreenWeb = false;
+            return;
+          }
+          return;
+        }
+
+        if (e.metaKey || e.ctrlKey || e.altKey) return;
+        const target = e.target instanceof Element ? e.target : null;
+        if (target?.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]')) return;
+
+        const isSpace = e.code === 'Space' || e.key === ' ';
+        if (isSpace && target?.closest('a, .dialog-head button, .dialog-foot button, .nh-shortcuts button, [role="combobox"]')) return;
+
+        const key = e.key.toLowerCase();
+        if (e.key === '?') {
+          if (e.repeat) return;
+          e.preventDefault();
+          setShortcutsOpen(playerShortcuts.hidden);
+          return;
+        }
+
+        const media = getActiveMedia();
+        if (!media) return;
+
+        if (isSpace || (key === 'k' && !e.shiftKey)) {
+          e.preventDefault();
+          if (e.repeat) return;
+          const willPlay = media.paused;
+          media.togglePlay();
+          showPlayerOsd(willPlay ? 'Play' : 'Paused');
+          return;
+        }
+
+        if (key === 'f' && !e.shiftKey) {
+          e.preventDefault();
+          if (e.repeat) return;
+          toggleMediaFullscreen();
+          return;
+        }
+
+        if (key === 't' && !e.shiftKey && media.isArt) {
+          e.preventDefault();
+          if (e.repeat) return;
+          try {
+            artInstance.fullscreenWeb = !artInstance.fullscreenWeb;
+            showPlayerOsd(artInstance.fullscreenWeb ? 'Theater mode' : 'Default view');
+          } catch (_) {}
+          return;
+        }
+
+        if (key === 'm' && !e.shiftKey) {
+          e.preventDefault();
+          if (e.repeat) return;
+          if (!media.muted && media.volume > 0) {
+            lastNonZeroVolume = media.volume;
+            media.muted = true;
+            showPlayerOsd('Muted');
+          } else {
+            media.muted = false;
+            if (media.volume <= 0) media.volume = lastNonZeroVolume > 0 ? lastNonZeroVolume : 1;
+            showPlayerOsd(`Volume ${Math.round(media.volume * 100)}%`);
+          }
+          return;
+        }
+
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          seekMediaTo(media, media.currentTime - 5, '−5s');
+          return;
+        }
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          seekMediaTo(media, media.currentTime + 5, '+5s');
+          return;
+        }
+        if (key === 'j' && !e.shiftKey) {
+          e.preventDefault();
+          seekMediaTo(media, media.currentTime - 10, '−10s');
+          return;
+        }
+        if (key === 'l' && !e.shiftKey) {
+          e.preventDefault();
+          seekMediaTo(media, media.currentTime + 10, '+10s');
+          return;
+        }
+
+        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          e.preventDefault();
+          const delta = e.key === 'ArrowUp' ? 0.05 : -0.05;
+          const baseVol = media.muted && delta > 0 ? 0 : media.volume;
+          const nextVol = Math.max(0, Math.min(1, Math.round((baseVol + delta) * 100) / 100));
+          media.volume = nextVol;
+          if (nextVol > 0) {
+            lastNonZeroVolume = nextVol;
+            if (media.muted) media.muted = false;
+            showPlayerOsd(`Volume ${Math.round(nextVol * 100)}%`);
+          } else {
+            media.muted = true;
+            showPlayerOsd('Muted');
+          }
+          return;
+        }
+
+        if (!e.shiftKey && /^[0-9]$/.test(e.key)) {
+          e.preventDefault();
+          const pct = Number(e.key) * 10;
+          const dur = media.duration;
+          if (Number.isFinite(dur) && dur > 0) {
+            seekMediaTo(media, (dur * pct) / 100, `${pct}%`);
+          }
+          return;
+        }
+
+        if (e.key === 'Home') {
+          e.preventDefault();
+          seekMediaTo(media, 0, '0%');
+          return;
+        }
+        if (e.key === 'End') {
+          e.preventDefault();
+          const dur = media.duration;
+          if (Number.isFinite(dur) && dur > 0) seekMediaTo(media, Math.max(0, dur - 0.5), 'End');
+          return;
+        }
+
+        if (e.key === '<' || e.key === '>') {
+          e.preventDefault();
+          const cur = media.playbackRate;
+          let idx = PLAYER_SPEEDS.findIndex((s) => Math.abs(s - cur) < 0.01);
+          if (idx === -1) {
+            idx = PLAYER_SPEEDS.reduce((best, s, i) => (Math.abs(s - cur) < Math.abs(PLAYER_SPEEDS[best] - cur) ? i : best), 3);
+          }
+          const nextIdx = Math.max(0, Math.min(PLAYER_SPEEDS.length - 1, idx + (e.key === '>' ? 1 : -1)));
+          const nextRate = PLAYER_SPEEDS[nextIdx];
+          media.playbackRate = nextRate;
+          showPlayerOsd(`${nextRate}×`);
+          return;
+        }
+
+        if (!e.shiftKey && (e.key === ',' || e.key === '.')) {
+          e.preventDefault();
+          const step = e.key === '.' ? 1 / 30 : -1 / 30;
+          if (!media.paused) media.pause();
+          seekMediaTo(media, media.currentTime + step, e.key === '.' ? '+1 frame' : '−1 frame');
+        }
+      };
+
+      const attachPlayerHotkeys = () => {
+        if (playerHotkeysBound) return;
+        document.addEventListener('keydown', handlePlayerKeydown, true);
+        playerHotkeysBound = true;
+      };
+
+      const detachPlayerHotkeys = () => {
+        if (!playerHotkeysBound) return;
+        document.removeEventListener('keydown', handlePlayerKeydown, true);
+        playerHotkeysBound = false;
+      };
 
       const ensureArtplayerLoaded = () => {
         if (typeof window.Artplayer === 'function') return Promise.resolve(true);
@@ -3913,6 +5005,11 @@
 
       const destroyActivePlayer = () => {
         playerSessionId++;
+        detachPlayerHotkeys();
+        clearTimeout(playerOsdTimer);
+        playerOsd.hidden = true;
+        setShortcutsOpen(false);
+        mountShortcutsHost(playerStage);
         clearInterval(thumbPollTimer);
         thumbPollTimer = null;
         spriteController?.hideTip();
@@ -3982,6 +5079,8 @@
         playerDownload.setAttribute('href', dlUrl);
         playerDownload.setAttribute('download', leaf);
         playerDialog.showModal?.();
+        attachPlayerHotkeys();
+        playerStage.focus({ preventScroll: true });
 
         const loaded = await ensureArtplayerLoaded();
         if (mySession !== playerSessionId) return;
@@ -3993,6 +5092,7 @@
           return;
         }
 
+        try { window.Artplayer.NOTICE_TIME = 1000; } catch (_) {}
         playerVideo.hidden = true;
         playerArtMount.hidden = false;
         const isAudio = /\.(mp3|m4a|flac|wav|ogg|opus|aac)$/i.test(leaf);
@@ -4017,16 +5117,22 @@
             miniProgressBar: true,
             mutex: true,
             playsInline: true,
-            hotkey: true,
+            hotkey: false,
             lock: true,
             fastForward: true,
             autoOrientation: true,
             preload: 'metadata',
             plugins: isAudio ? [] : [spriteController.plugin]
           });
+          artInstance.on('ready', () => {
+            if (mySession === playerSessionId && artInstance?.template?.$player) {
+              mountShortcutsHost(artInstance.template.$player);
+            }
+          });
           if (!isAudio) pollThumbnails(fileRelPath, sigOverride, mySession);
         } catch (_) {
           destroyActivePlayer();
+          attachPlayerHotkeys();
           playerVideo.hidden = false;
           playerVideo.src = fileUrl;
         }
