@@ -328,10 +328,22 @@
 
       .mobile-tabs-bar .view-tabs {
         display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
+        grid-template-columns: repeat(4, minmax(0, 1fr));
         inline-size: 100%;
         block-size: 2.5rem;
         padding: 3px;
+      }
+
+      .mobile-tabs-bar .tab-link {
+        padding-inline: 0.375rem;
+        font-size: 0.78125rem;
+      }
+
+      @media (max-width: 360px) {
+        .mobile-tabs-bar .tab-link {
+          padding-inline: 0.25rem;
+          font-size: 0.71875rem;
+        }
       }
 
       .tab-link {
@@ -2180,6 +2192,7 @@
         display: none;
       }
 
+
       /* =====================================================================
          10. STATIC FOOTER (always cleanly below scroll containers)
          ===================================================================== */
@@ -3249,6 +3262,7 @@
         </div>
       </section>
     </div>
+
   </main>
 
   <footer class="site-footer">
@@ -3409,6 +3423,7 @@
       </div>
     </form>
   </dialog>
+
 
   <div id="toast-region" class="toast-region" popover="manual" role="region" aria-label="Notifications"></div>
   <p class="visually-hidden">Notification announcements</p>
@@ -3616,7 +3631,8 @@
           isOpen = true;
           openCustomSelect = api;
           trigger.setAttribute('aria-expanded', 'true');
-          if (!menu.isConnected) document.body.append(menu);
+          const menuHost = root.closest('dialog[open]') || document.body;
+          if (menu.parentNode !== menuHost) menuHost.append(menu);
           if (supportsPopover && typeof menu.showPopover === 'function') {
             try { menu.showPopover(); } catch (_) {}
           } else {
@@ -3681,6 +3697,13 @@
           close,
           reposition: () => { if (isOpen) positionMenu(); },
           getValue: () => selectedVal,
+          setOptions: (newOpts) => {
+            opts = newOpts.map((o) => (typeof o === 'object' ? { value: String(o.value), label: String(o.label) } : { value: String(o), label: String(o) }));
+            renderOptions();
+            const found = opts.find((o) => o.value === selectedVal);
+            labelSpan.textContent = found ? found.label : selectedVal;
+            optionNodes.forEach((n) => n.setAttribute('aria-selected', String(n.dataset.value === selectedVal)));
+          },
           setValue: (v) => {
             const s = String(v);
             if (!opts.some((o) => o.value === s)) {
@@ -4189,8 +4212,18 @@
         removed: 'Removed'
       }[s] || s);
 
+      const extMetaMap = new Map();
+      const extViews = new Map();
+      const extViewListeners = new Map();
+      const extQueueListeners = [];
+      const extLogoutListeners = [];
+      const extInitFns = new Map();
+
+      const baseModeId = (m) => String(m || 'auto').toLowerCase().split(/\s+/)[0];
+
       const engineLabel = (m) => {
-        const s = String(m || 'auto');
+        const s = baseModeId(m);
+        if (extMetaMap.has(s)) return extMetaMap.get(s).label;
         if (s.startsWith('parallel')) return 'Parallel';
         if (s.startsWith('aria2')) return 'Aria2';
         if (s.startsWith('ffmpeg')) return 'FFmpeg';
@@ -4298,6 +4331,7 @@
         { value: '32', label: '32x' }
       ];
 
+
       const selectedEngine = () => form.querySelector('input[name="engine"]:checked')?.value || 'auto';
 
       const syncConnNotes = () => {
@@ -4336,6 +4370,8 @@
         }
       });
       document.getElementById('aria2-conn-mount').append(aria2ConnSelect.el);
+
+
 
       // =====================================================================
       // TELEMETRY
@@ -5470,7 +5506,7 @@
 
         const rec = {
           card, job: null, nameWrap, statusPill, metaLeft, metaRight, progress,
-          connSelect, engineBadge, pauseResumeBtn, stopBtn, retryBtn, urlToggleBtn,
+          connSelect, connModeKey: 'core', engineBadge, pauseResumeBtn, stopBtn, retryBtn, urlToggleBtn,
           playBtn, saveLink, divider, removeBtn, deleteBtn,
           integrityBar, integrityText, copyHashBtn, errorBox, urlRow, urlInput: urlField, urlApplyBtn,
           lastStatus: ''
@@ -5510,8 +5546,19 @@
         rec.engineBadge.textContent = engineLabel(job.resolved_mode || job.mode);
 
         // Keep open dropdown untouched so live SSE never collapses or overrides user choice
+        const modeId = baseModeId(job.mode || job.resolved_mode);
+        const extMeta = extMetaMap.get(modeId) || extMetaMap.get(baseModeId(job.resolved_mode));
+        const modeKey = extMeta ? extMeta.id : 'core';
+        const maxJobConns = extMeta ? (Number(extMeta.max_connections) || 32) : 32;
         if (!rec.connSelect.isOpen()) {
-          rec.connSelect.setValue(String(Math.max(1, Math.min(32, Number(job.connections) || 8))));
+          if (rec.connModeKey !== modeKey) {
+            rec.connModeKey = modeKey;
+            const opts = (extMeta && Array.isArray(extMeta.conn_presets) && extMeta.conn_presets.length)
+              ? extMeta.conn_presets
+              : JOB_CONN_OPTIONS;
+            rec.connSelect.setOptions(opts);
+          }
+          rec.connSelect.setValue(String(Math.max(1, Math.min(maxJobConns, Number(job.connections) || 8))));
         }
         rec.connSelect.setAriaLabel(`Connections for ${name}`);
 
@@ -5597,6 +5644,7 @@
           queueEmptyNode.children[0].textContent = sorted.length === 0 ? 'Queue is empty' : 'No matching transfers';
           queueEmptyNode.children[1].textContent = sorted.length === 0 ? 'Inspect a stream URL or start a download.' : 'Try another filter tab.';
           if (!queueEmptyNode.isConnected) queueList.append(queueEmptyNode);
+          extQueueListeners.forEach((fn) => { try { fn(); } catch (_) {} });
           renderTelemetry();
           return;
         }
@@ -5615,6 +5663,7 @@
             queueList.insertBefore(rec.card, actualNext || null);
           }
         });
+        extQueueListeners.forEach((fn) => { try { fn(); } catch (_) {} });
         renderTelemetry();
       };
 
@@ -6346,32 +6395,57 @@
         };
       };
 
+
       const viewWorkbench = document.getElementById('view-workbench');
       const viewFiles = document.getElementById('view-files');
       const viewAriang = document.getElementById('view-ariang');
-      const navTriggers = Array.from(document.querySelectorAll('[data-view-tab]'));
+      const workspaceMain = document.querySelector('.workspace-main');
+      const desktopTabs = document.querySelector('.header-nav .view-tabs');
+      const mobileTabs = document.querySelector('.mobile-tabs-bar .view-tabs');
+      const footerLinks = document.querySelector('.footer-links');
+      const toastRegionEl = document.getElementById('toast-region');
+      const navTriggers = () => Array.from(document.querySelectorAll('[data-view-tab]'));
+
+      const bindNavTrigger = (node) => {
+        node.addEventListener('click', (e) => {
+          e.preventDefault();
+          switchView(node.dataset.viewTab || 'workbench', true);
+        });
+      };
 
       const detectInitialView = () => {
         const p = window.location.pathname || '/';
         if (p.startsWith('/files')) return 'files';
         if (p.startsWith('/ariang')) return 'ariang';
+        for (const ext of extMetaMap.values()) {
+          const base = String(ext.path || '').replace(/\/+$/, '');
+          if (base && p.startsWith(base)) return ext.id;
+        }
         const q = new URLSearchParams(window.location.search).get('tab');
-        return (q === 'files' || q === 'ariang') ? q : 'workbench';
+        if (q === 'files' || q === 'ariang' || (q && extMetaMap.has(q))) return q;
+        return 'workbench';
       };
 
       const switchView = (nextView, pushHistory = true) => {
         openCustomSelect?.close(false);
-        activeView = (nextView === 'files' || nextView === 'ariang') ? nextView : 'workbench';
+        const validExt = nextView && extViews.has(nextView);
+        activeView = (nextView === 'files' || nextView === 'ariang' || validExt) ? nextView : 'workbench';
         viewWorkbench.hidden = activeView !== 'workbench';
         viewFiles.hidden = activeView !== 'files';
         viewAriang.hidden = activeView !== 'ariang';
-        navTriggers.forEach((t) => {
+        for (const [id, pane] of extViews.entries()) {
+          pane.hidden = activeView !== id;
+        }
+        navTriggers().forEach((t) => {
           const match = t.dataset.viewTab === activeView;
           t.classList.toggle('is-active', match);
           if (t.getAttribute('role') === 'tab') t.setAttribute('aria-selected', String(match));
         });
         if (pushHistory) {
-          const targetPath = activeView === 'files' ? '/files/' : (activeView === 'ariang' ? '/ariang/' : '/');
+          const extMeta = extMetaMap.get(activeView);
+          const targetPath = activeView === 'files'
+            ? '/files/'
+            : (activeView === 'ariang' ? '/ariang/' : (extMeta ? extMeta.path : '/'));
           if (window.location.pathname !== targetPath) history.pushState({ view: activeView }, '', targetPath);
         }
         clearInterval(aria2PollTimer);
@@ -6383,16 +6457,125 @@
               loadAria2Status();
             }
           }, 1500);
+        } else if (extViewListeners.has(activeView)) {
+          extViewListeners.get(activeView).forEach((fn) => { try { fn(); } catch (_) {} });
         }
       };
 
-      navTriggers.forEach((t) => {
-        t.addEventListener('click', (e) => {
-          e.preventDefault();
-          switchView(t.dataset.viewTab || 'workbench', true);
-        });
-      });
+      const hostApi = {
+        apiFetch,
+        el,
+        svgEl,
+        makeIcon,
+        ICONS,
+        createCustomSelect,
+        closeOpenCustomSelect: () => openCustomSelect?.close(false),
+        showToast,
+        copyWithFeedback,
+        formatBytes,
+        formatSpeed,
+        statusLabel,
+        engineLabel,
+        jobsMap,
+        renderQueue,
+        createQueueCardRecord,
+        patchQueueCard,
+        switchView,
+        getActiveView: () => activeView,
+        getExtensionMeta: (id) => extMetaMap.get(id) || null,
+        onViewChange: (id, fn) => {
+          if (!extViewListeners.has(id)) extViewListeners.set(id, []);
+          extViewListeners.get(id).push(fn);
+        },
+        onQueueRender: (fn) => extQueueListeners.push(fn),
+        onAuthLogout: (fn) => extLogoutListeners.push(fn),
+        registerExtension: (id, initFn) => {
+          extInitFns.set(id, initFn);
+          if (extViews.has(id)) {
+            try { initFn(hostApi); } catch (err) { console.error(`Extension ${id} init failed:`, err); }
+          }
+        }
+      };
+      window.NestHubHost = hostApi;
+
+      const mountExtensionNav = (ext) => {
+        if (desktopTabs) {
+          const link = el('a', { href: ext.path, className: 'tab-link', role: 'tab', 'aria-selected': 'false', dataset: { viewTab: ext.id } }, [
+            ICONS.link(),
+            el('span', { textContent: ext.label })
+          ]);
+          bindNavTrigger(link);
+          desktopTabs.append(link);
+        }
+        if (mobileTabs) {
+          const link = el('a', { href: ext.path, className: 'tab-link', role: 'tab', 'aria-selected': 'false', dataset: { viewTab: ext.id }, textContent: ext.label });
+          bindNavTrigger(link);
+          mobileTabs.append(link);
+        }
+        if (footerLinks) {
+          const link = el('a', { href: ext.path, className: 'footer-link', dataset: { viewTab: ext.id }, textContent: ext.label });
+          bindNavTrigger(link);
+          footerLinks.append(link);
+        }
+      };
+
+      const loadExtensions = async () => {
+        try {
+          const res = await apiFetch('/api/extensions');
+          if (!res.ok) return;
+          const data = await res.json();
+          const items = Array.isArray(data.extensions) ? data.extensions : [];
+          for (const ext of items) {
+            if (!ext || !ext.id || extMetaMap.has(ext.id)) continue;
+            extMetaMap.set(ext.id, ext);
+            mountExtensionNav(ext);
+            if (ext.has_css) {
+              const link = document.createElement('link');
+              link.rel = 'stylesheet';
+              link.href = `/ext/${encodeURIComponent(ext.id)}/style.css`;
+              document.head.append(link);
+            }
+            const pane = el('div', { id: `view-${ext.id}`, className: 'view-pane', hidden: true });
+            if (ext.has_view) {
+              const vr = await apiFetch(`/ext/${encodeURIComponent(ext.id)}/view.html`);
+              if (vr.ok) {
+                const tpl = document.createElement('template');
+                tpl.innerHTML = await vr.text();
+                // Move top-level <dialog> nodes to <body> so showModal() works regardless of view visibility.
+                Array.from(tpl.content.querySelectorAll('dialog')).forEach((dlg) => {
+                  if (toastRegionEl && toastRegionEl.parentNode) {
+                    toastRegionEl.parentNode.insertBefore(dlg, toastRegionEl);
+                  } else {
+                    document.body.append(dlg);
+                  }
+                });
+                pane.append(tpl.content);
+              }
+            }
+            workspaceMain?.append(pane);
+            extViews.set(ext.id, pane);
+            if (ext.has_js) {
+              await new Promise((resolve) => {
+                const s = document.createElement('script');
+                s.src = `/ext/${encodeURIComponent(ext.id)}/app.js`;
+                s.onload = () => resolve();
+                s.onerror = () => resolve();
+                document.body.append(s);
+              });
+            }
+          }
+          renderQueue();
+        } catch (err) {
+          console.error('Failed to load extensions:', err);
+        }
+      };
+
+      navTriggers().forEach(bindNavTrigger);
       window.addEventListener('popstate', () => switchView(detectInitialView(), false));
+      const notifyExtLogout = () => extLogoutListeners.forEach((fn) => { try { fn(); } catch (_) {} });
+      window.addEventListener('hls-auth-logout', notifyExtLogout);
+      window.addEventListener('pagehide', notifyExtLogout);
+      window.addEventListener('beforeunload', notifyExtLogout);
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
           loadState();
@@ -6404,7 +6587,9 @@
       syncConnNotes();
       loadState();
       connectSse();
-      switchView(detectInitialView(), false);
+      loadExtensions().then(() => {
+        switchView(detectInitialView(), false);
+      });
       if (window.location.hash === '#vpn') openVpnModal();
     })();
   </script>

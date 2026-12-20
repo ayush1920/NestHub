@@ -1,6 +1,7 @@
 /target
 /downloads
 /data
+/extensions
 *.log
 *.tmp
 .DS_Store

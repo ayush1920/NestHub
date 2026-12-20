@@ -2539,6 +2539,7 @@ pub async fn run_ffmpeg_direct(
         }
     });
 
+    #[cfg(unix)]
     let child_pid = child.id();
     let mut was_paused = false;
     let status = loop {

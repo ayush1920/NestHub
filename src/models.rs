@@ -1,4 +1,5 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -15,18 +16,64 @@ pub enum JobStatus {
     Cancelled,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DownloadMode {
     Auto,
     Parallel,
     Ffmpeg,
     Aria2,
+    Extension(String),
+}
+
+impl DownloadMode {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Auto => "auto",
+            Self::Parallel => "parallel",
+            Self::Ffmpeg => "ffmpeg",
+            Self::Aria2 => "aria2",
+            Self::Extension(id) => id.as_str(),
+        }
+    }
+
+    pub fn extension_id(&self) -> Option<&str> {
+        match self {
+            Self::Extension(id) => Some(id.as_str()),
+            _ => None,
+        }
+    }
 }
 
 impl Default for DownloadMode {
     fn default() -> Self {
         Self::Auto
+    }
+}
+
+impl Serialize for DownloadMode {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for DownloadMode {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        let norm = raw.trim().to_ascii_lowercase();
+        match norm.as_str() {
+            "auto" => Ok(Self::Auto),
+            "parallel" => Ok(Self::Parallel),
+            "ffmpeg" => Ok(Self::Ffmpeg),
+            "aria2" => Ok(Self::Aria2),
+            "" => Ok(Self::Auto),
+            other if other
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_') =>
+            {
+                Ok(Self::Extension(other.to_string()))
+            }
+            _ => Err(serde::de::Error::custom(format!("invalid download mode: {raw}"))),
+        }
     }
 }
 
@@ -65,6 +112,9 @@ pub struct DownloadJob {
     pub updated_at: String,
     #[serde(default)]
     pub headers: HashMap<String, String>,
+    /// Opaque, non-secret metadata persisted for extension-owned jobs (retry/resume hints).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ext_meta: Option<Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -76,6 +126,11 @@ pub struct CreateDownloadRequest {
     pub connections: Option<usize>,
     #[serde(default)]
     pub headers: Option<HashMap<String, String>>,
+    /// Generic extension options payload (or passed via a field matching `<ext-id>`).
+    #[serde(default)]
+    pub ext: Option<Value>,
+    #[serde(flatten, default)]
+    pub extra: HashMap<String, Value>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -83,6 +138,11 @@ pub struct ResumeDownloadRequest {
     pub url: Option<String>,
     #[serde(default)]
     pub headers: Option<HashMap<String, String>>,
+    /// Generic extension options patch payload (or passed via a field matching `<ext-id>`).
+    #[serde(default)]
+    pub ext: Option<Value>,
+    #[serde(flatten, default)]
+    pub extra: HashMap<String, Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

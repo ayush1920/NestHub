@@ -4,8 +4,9 @@ use reqwest::{
 };
 use std::{
     collections::HashMap,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     process::Stdio,
+    time::Duration,
 };
 use tokio::{net::lookup_host, process::Command};
 use url::Url;
@@ -43,6 +44,40 @@ fn is_blocked_v6(ip: Ipv6Addr) -> bool {
         return is_blocked_v4(v4);
     }
     let seg = ip.segments();
+    // Deprecated IPv4-compatible ::0.0.0.0/96
+    if seg[0] == 0 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0 && seg[4] == 0 && seg[5] == 0 {
+        return true;
+    }
+    // 6to4 2002::/16 (embedded IPv4 in segments 1..=2)
+    if seg[0] == 0x2002 {
+        let v4 = Ipv4Addr::new(
+            (seg[1] >> 8) as u8,
+            seg[1] as u8,
+            (seg[2] >> 8) as u8,
+            seg[2] as u8,
+        );
+        if is_blocked_v4(v4) {
+            return true;
+        }
+    }
+    // NAT64 well-known prefix 64:ff9b::/96 (embedded IPv4 in segments 6..=7)
+    if seg[0] == 0x0064
+        && seg[1] == 0xff9b
+        && seg[2] == 0
+        && seg[3] == 0
+        && seg[4] == 0
+        && seg[5] == 0
+    {
+        let v4 = Ipv4Addr::new(
+            (seg[6] >> 8) as u8,
+            seg[6] as u8,
+            (seg[7] >> 8) as u8,
+            seg[7] as u8,
+        );
+        if is_blocked_v4(v4) {
+            return true;
+        }
+    }
     ip.is_loopback()
         || ip.is_unspecified()
         || ip.is_multicast()
@@ -54,7 +89,7 @@ fn is_blocked_v6(ip: Ipv6Addr) -> bool {
         || (seg[0] == 0x2001 && seg[1] == 0x0db8)
 }
 
-pub async fn validate_public_url(raw: &str) -> Result<Url, String> {
+pub async fn validate_and_resolve_public_url(raw: &str) -> Result<(Url, Vec<SocketAddr>), String> {
     let parsed = Url::parse(raw.trim()).map_err(|e| format!("Invalid URL: {e}"))?;
     match parsed.scheme() {
         "http" | "https" => {}
@@ -74,26 +109,30 @@ pub async fn validate_public_url(raw: &str) -> Result<Url, String> {
         if is_blocked_ip(ip) {
             return Err(format!("Access to private/internal IP {ip} is blocked"));
         }
-        return Ok(parsed);
+        return Ok((parsed, vec![SocketAddr::new(ip, port)]));
     }
 
     let addrs = lookup_host((host, port))
         .await
         .map_err(|e| format!("DNS resolution failed for {host}: {e}"))?;
-    let mut resolved_any = false;
+    let mut resolved = Vec::new();
     for sock in addrs {
-        resolved_any = true;
         if is_blocked_ip(sock.ip()) {
             return Err(format!(
                 "Host {host} resolved to blocked internal IP {}",
                 sock.ip()
             ));
         }
+        resolved.push(sock);
     }
-    if !resolved_any {
+    if resolved.is_empty() {
         return Err(format!("Host {host} resolved to no addresses"));
     }
-    Ok(parsed)
+    Ok((parsed, resolved))
+}
+
+pub async fn validate_public_url(raw: &str) -> Result<Url, String> {
+    validate_and_resolve_public_url(raw).await.map(|(u, _)| u)
 }
 
 pub fn default_user_agent() -> HeaderValue {
@@ -299,7 +338,7 @@ pub async fn fetch_curl_validated(
             break (st, ct, loc, slice.to_vec());
         };
 
-        if status.is_redirection() {
+        if is_redirect_status(status) {
             let loc_str = loc.ok_or_else(|| "Redirect without Location header".to_string())?;
             let next = current
                 .join(&loc_str)
@@ -312,22 +351,45 @@ pub async fn fetch_curl_validated(
     Err("Too many redirects".to_string())
 }
 
+fn is_redirect_status(status: StatusCode) -> bool {
+    matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
+}
+
 pub async fn fetch_validated(
     client: &Client,
     method: Method,
     raw_url: &str,
     headers: &HeaderMap,
 ) -> Result<(Url, Response), String> {
-    let mut current = validate_public_url(raw_url).await?;
+    let (mut current, mut addrs) = validate_and_resolve_public_url(raw_url).await?;
     for _ in 0..=MAX_REDIRECTS {
-        let resp = client
+        let pinned_client = if let Some(host) = current.host_str() {
+            let bare = host.trim_matches(|c| c == '[' || c == ']');
+            if bare.parse::<IpAddr>().is_err() && !addrs.is_empty() {
+                Some(
+                    Client::builder()
+                        .redirect(reqwest::redirect::Policy::none())
+                        .connect_timeout(Duration::from_secs(30))
+                        .read_timeout(Duration::from_secs(120))
+                        .resolve_to_addrs(host, &addrs)
+                        .build()
+                        .map_err(|e| format!("Build pinned HTTP client failed: {e}"))?,
+                )
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let req_client = pinned_client.as_ref().unwrap_or(client);
+        let resp = req_client
             .request(method.clone(), current.clone())
             .headers(headers.clone())
             .send()
             .await
             .map_err(|e| format!("HTTP request failed: {e}"))?;
 
-        if resp.status().is_redirection() {
+        if is_redirect_status(resp.status()) {
             let loc = resp
                 .headers()
                 .get(reqwest::header::LOCATION)
@@ -336,7 +398,56 @@ pub async fn fetch_validated(
             let next = current
                 .join(loc)
                 .map_err(|e| format!("Invalid redirect Location: {e}"))?;
-            current = validate_public_url(next.as_str()).await?;
+            let (validated, next_addrs) = validate_and_resolve_public_url(next.as_str()).await?;
+            current = validated;
+            addrs = next_addrs;
+            continue;
+        }
+        return Ok((current, resp));
+    }
+    Err("Too many redirects".to_string())
+}
+
+/// Perform a DNS-pinned, redirect-validated HEAD request through `Policy::none()`.
+pub async fn head_validated(
+    raw_url: &str,
+    headers: &HeaderMap,
+    timeout_secs: u64,
+) -> Result<(Url, Response), String> {
+    let (mut current, mut addrs) = validate_and_resolve_public_url(raw_url).await?;
+    for _ in 0..=MAX_REDIRECTS {
+        let mut builder = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(timeout_secs.max(1)));
+        if let Some(host) = current.host_str() {
+            let bare = host.trim_matches(|c| c == '[' || c == ']');
+            if bare.parse::<IpAddr>().is_err() && !addrs.is_empty() {
+                builder = builder.resolve_to_addrs(host, &addrs);
+            }
+        }
+        let client = builder
+            .build()
+            .map_err(|e| format!("Build pinned HTTP client failed: {e}"))?;
+        let resp = client
+            .request(Method::HEAD, current.clone())
+            .headers(headers.clone())
+            .send()
+            .await
+            .map_err(|e| format!("HTTP request failed: {e}"))?;
+
+        if is_redirect_status(resp.status()) {
+            let loc = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| "Redirect without Location header".to_string())?;
+            let next = current
+                .join(loc)
+                .map_err(|e| format!("Invalid redirect Location: {e}"))?;
+            let (validated, next_addrs) = validate_and_resolve_public_url(next.as_str()).await?;
+            current = validated;
+            addrs = next_addrs;
             continue;
         }
         return Ok((current, resp));
@@ -587,5 +698,37 @@ mod tests {
             parse_content_disposition_filename("attachment; filename=\"fallback.mp4\"; filename*=UTF-8''My%20Video%20HD.mp4"),
             Some("My Video HD".to_string())
         );
+    }
+
+    #[test]
+    fn head_validated_blocks_private_and_loopback_ips() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let h = HeaderMap::new();
+            for bad in [
+                "http://127.0.0.1:8080/preview.mp4",
+                "http://169.254.169.254/latest/meta-data/",
+                "http://10.0.0.1/internal",
+                "http://[::1]:8080/test",
+                "http://[::127.0.0.1]:8080/test",
+                "http://[2002:7f00:0001::]:8080/test",
+                "http://[64:ff9b::127.0.0.1]:8080/test",
+                "file:///etc/passwd",
+                "https://user:pass@example.com/a",
+            ] {
+                assert!(
+                    head_validated(bad, &h, 5).await.is_err(),
+                    "must block {bad}"
+                );
+            }
+            assert!(is_blocked_ip("::127.0.0.1".parse().unwrap()));
+            assert!(is_blocked_ip("2002:7f00:0001::".parse().unwrap()));
+            assert!(is_blocked_ip("64:ff9b::127.0.0.1".parse().unwrap()));
+            assert!(!is_blocked_ip("2002:0808:0808::".parse().unwrap()));
+            assert!(!is_blocked_ip("64:ff9b::8.8.8.8".parse().unwrap()));
+        });
     }
 }
