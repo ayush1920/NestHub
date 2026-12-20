@@ -13,10 +13,10 @@
 ## Features
 
 - **Three Download Engines (`Auto`, `Parallel HLS`, `FFmpeg`, `Aria2`)**
-  - **Parallel HLS Engine:** Downloads VOD `.m3u8` segments across `1–16` concurrent connections in near-playback sequential order (a **180-second lookahead buffer** ahead of the active frontier), strips disguised PNG/image wrappers from MPEG-TS chunks, handles `#EXT-X-MAP`, `#EXT-X-BYTERANGE`, `#EXT-X-GAP`, and AES-128 keys, and remuxes cleanly into `.mp4` via `ffmpeg`.
+  - **Parallel HLS Engine:** Downloads VOD `.m3u8` segments across `1–32` concurrent connections in near-playback sequential order (a **180-second lookahead buffer** ahead of the active frontier), strips disguised PNG/image wrappers from MPEG-TS chunks, handles `#EXT-X-MAP`, `#EXT-X-BYTERANGE`, `#EXT-X-GAP`, and AES-128 keys, and remuxes cleanly into `.mp4` via `ffmpeg`.
   - **`Aria2` Direct Engine:** Multi-connection JSON-RPC transfers (`aria2.addUri` with `continue=true`) for `.mp4` and direct media files, with stale-GID collision purging.
   - **`FFmpeg` Direct Engine:** Streams live/ongoing HLS manifests with automatic reconnect support (`-reconnect 1`).
-- **Live Concurrency Scaling (`1x–16x`)**
+- **Live Concurrency Scaling (`1x–32x`)**
   - Change active connection counts dynamically mid-download (`Downloading`, `Paused`, or `Failed`) from any queue card without restarting the transfer.
 - **Pause, Resume & Explicit Fresh Retry**
   - **Pause / Resume / Stop** works across Parallel HLS, `aria2`, and `ffmpeg`.
@@ -133,18 +133,34 @@ NestHub runs cleanly on `localhost` with zero reverse-proxy configuration requir
 
 ---
 
+## Extensions Interface
+
+NestHub exposes a library crate (`nesthub::run_server`, `nesthub::init_app_state`, `nesthub::build_router`) and a generic `nesthub::ext::DownloadExtension` trait (`src/ext.rs`) so optional download engines and UI tabs can be plugged in without modifying core code:
+
+- **Backend:** Implement `DownloadExtension` to contribute startup initialization (`init`), auth-wrapped HTTP routes (`routes`), input auto-matching (`matches_input`), job enqueue/resume hooks (`prepare_job`, `prepare_resume`), and execution (`run_job`).
+- **Frontend:** Optionally supply `style.css`, `view.html`, and `app.js` via `ExtUiBundle`. The dashboard loads registered extensions from `GET /api/extensions` and mounts them dynamically through `window.NestHubHost` (served behind auth at `/ext/{id}/{asset}`).
+- **Local extensions:** The `./extensions/` folder is gitignored on `main`. Drop any external extension crate there pointing its `Cargo.toml` at `nesthub = { path = "../.." }` and launch it with:
+
+```bash
+cargo run --manifest-path extensions/<name>/Cargo.toml
+```
+
+---
+
 ## API Overview
 
 | Method & Path | Description |
 |---|---|
 | `POST /api/login` / `POST /api/logout` | Sign in (sets `HttpOnly` cookie + returns Bearer token) / sign out |
+| `GET /api/extensions` | List registered extensions and their UI/connection metadata |
+| `GET /ext/{id}/{asset}` | Serve an extension's `style.css`, `view.html`, or `app.js` (auth-protected) |
 | `POST /api/inspect` | Inspect HLS master/media variants, segment count, duration, and estimated size |
 | `GET /api/stats` | Live telemetry snapshot (active jobs, speed history, storage, health) |
 | `GET /api/downloads` / `POST /api/downloads` | List jobs + completed files + stats, or enqueue a download |
 | `POST /api/downloads/{id}/pause` | Pause an active job |
 | `POST /api/downloads/{id}/resume` | Resume a paused or failed job (optionally with updated `url` / `headers`) |
 | `POST /api/downloads/{id}/retry` | Delete partial temp state for `{id}` and restart from `0` |
-| `POST /api/downloads/{id}/connections` | Update concurrency (`1..=16`) dynamically |
+| `POST /api/downloads/{id}/connections` | Update concurrency (`1..=32`, or extension max) dynamically |
 | `POST /api/downloads/{id}/cancel` | Cancel and clean temporary files |
 | `DELETE /api/downloads/{id}?delete_file=true\|false` | Remove queue entry and optionally delete output file |
 | `GET\|DELETE /api/files/{name}` | Stream (with `Range` 206 support), download (`?dl=1`), or delete a completed file |
