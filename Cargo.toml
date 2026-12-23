@@ -1,6 +1,6 @@
 [package]
 name = "nesthub"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Self-hosted concurrent HLS and media downloader with playback-frontier scheduling, live connection scaling, crash-safe resume, and integrity verification"
 license = "MIT"
@@ -20,9 +20,27 @@ tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["io"] }
 url = "2.5"
 
+[profile.dev]
+# Line-table debug info keeps accurate file:line backtraces while cutting
+# PDB/DWARF size and link time significantly on both Windows and Linux.
+debug = "line-tables-only"
+incremental = true
+
+[profile.dev.package."*"]
+# Optimize dependencies once (cached in target/ and sccache) so dev builds run
+# near release speed and emit far less debug info without slowing root edits.
+opt-level = 2
+debug = false
+
 [profile.release]
-opt-level = "z"
+opt-level = 2
 lto = "thin"
-codegen-units = 1
+codegen-units = 4
 panic = "abort"
 strip = true
+
+[profile.release-small]
+# Smallest binary footprint for constrained VPS/edge deployments.
+inherits = "release"
+opt-level = "z"
+codegen-units = 1

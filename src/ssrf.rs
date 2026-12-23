@@ -455,6 +455,354 @@ pub async fn head_validated(
     Err("Too many redirects".to_string())
 }
 
+pub fn is_magnet_uri(raw: &str) -> bool {
+    raw.trim().to_ascii_lowercase().starts_with("magnet:?")
+}
+
+pub fn is_torrent_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if is_magnet_uri(trimmed) {
+        return true;
+    }
+    if let Ok(parsed) = Url::parse(trimmed) {
+        let path_lower = parsed.path().to_ascii_lowercase();
+        if path_lower.ends_with(".torrent") {
+            return true;
+        }
+    }
+    let before_q = trimmed
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    before_q.ends_with(".torrent")
+}
+
+pub fn is_metalink_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let path_lower = Url::parse(trimmed)
+        .map(|u| u.path().to_ascii_lowercase())
+        .unwrap_or_else(|_| {
+            trimmed
+                .split(['?', '#'])
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+        });
+    path_lower.ends_with(".metalink") || path_lower.ends_with(".meta4")
+}
+
+pub fn is_http_or_magnet_url(raw: &str) -> bool {
+    let t = raw.trim();
+    if is_magnet_uri(t) {
+        return true;
+    }
+    matches!(
+        Url::parse(t).ok().map(|u| u.scheme().to_string()).as_deref(),
+        Some("http" | "https")
+    )
+}
+
+pub fn magnet_display_name(raw: &str) -> Option<String> {
+    let parsed = Url::parse(raw.trim()).ok()?;
+    if !parsed.scheme().eq_ignore_ascii_case("magnet") {
+        return None;
+    }
+    for (k, v) in parsed.query_pairs() {
+        if k.eq_ignore_ascii_case("dn") {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+pub fn magnet_info_hash(raw: &str) -> Option<String> {
+    let parsed = Url::parse(raw.trim()).ok()?;
+    if !parsed.scheme().eq_ignore_ascii_case("magnet") {
+        return None;
+    }
+    for (k, v) in parsed.query_pairs() {
+        if k.eq_ignore_ascii_case("xt") {
+            let low = v.to_ascii_lowercase();
+            if let Some(h) = low.strip_prefix("urn:btih:") {
+                let clean = h.trim();
+                if !clean.is_empty() {
+                    return Some(clean.to_string());
+                }
+            }
+            if let Some(h) = low.strip_prefix("urn:btmh:1220") {
+                let clean = h.trim();
+                if !clean.is_empty() {
+                    return Some(clean.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn extension_from_content_type(ct: &str) -> Option<&'static str> {
+    let base = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    match base.as_str() {
+        "video/mp4" => Some(".mp4"),
+        "video/x-m4v" => Some(".m4v"),
+        "video/webm" => Some(".webm"),
+        "video/x-matroska" => Some(".mkv"),
+        "video/quicktime" => Some(".mov"),
+        "video/x-msvideo" => Some(".avi"),
+        "video/mp2t" => Some(".ts"),
+        "audio/mpeg" => Some(".mp3"),
+        "audio/mp4" | "audio/x-m4a" => Some(".m4a"),
+        "audio/aac" => Some(".aac"),
+        "audio/flac" => Some(".flac"),
+        "audio/wav" | "audio/x-wav" => Some(".wav"),
+        "audio/ogg" => Some(".ogg"),
+        "image/jpeg" => Some(".jpg"),
+        "image/png" => Some(".png"),
+        "image/webp" => Some(".webp"),
+        "image/gif" => Some(".gif"),
+        "application/pdf" => Some(".pdf"),
+        "application/zip" | "application/x-zip-compressed" => Some(".zip"),
+        "application/x-rar-compressed" | "application/vnd.rar" => Some(".rar"),
+        "application/x-7z-compressed" => Some(".7z"),
+        "application/gzip" | "application/x-gzip" => Some(".gz"),
+        "application/x-tar" => Some(".tar"),
+        "application/x-bittorrent" => Some(".torrent"),
+        "application/metalink4+xml" | "application/metalink+xml" => Some(".metalink"),
+        _ => None,
+    }
+}
+
+fn extract_extension_from_name(raw: &str) -> Option<String> {
+    let leaf = raw.trim().rsplit(['/', '\\']).next().unwrap_or("").trim();
+    let (_, ext) = leaf.rsplit_once('.')?;
+    if ext.is_empty()
+        || ext.len() > 8
+        || !ext.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return None;
+    }
+    let lower = ext.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "php" | "asp" | "aspx" | "jsp" | "cgi" | "htm" | "html" | "do" | "action"
+    ) {
+        return None;
+    }
+    Some(format!(".{lower}"))
+}
+
+pub fn infer_filename_extension(
+    url: &Url,
+    content_disposition_raw_name: Option<&str>,
+    content_type: Option<&str>,
+) -> Option<String> {
+    if let Some(cd_name) = content_disposition_raw_name {
+        if let Some(ext) = extract_extension_from_name(cd_name) {
+            return Some(ext);
+        }
+    }
+    if let Some(seg) = url.path_segments().and_then(|mut s| s.next_back()) {
+        let decoded = percent_decode_utf8(seg);
+        if let Some(ext) = extract_extension_from_name(&decoded) {
+            return Some(ext);
+        }
+    }
+    if let Some(ct) = content_type {
+        if let Some(ext) = extension_from_content_type(ct) {
+            return Some(ext.to_string());
+        }
+    }
+    None
+}
+
+pub fn ensure_filename_extension(name: &str, ext: &str) -> String {
+    let trimmed = name.trim();
+    let norm_ext = if ext.starts_with('.') {
+        ext.to_ascii_lowercase()
+    } else if !ext.is_empty() {
+        format!(".{}", ext.to_ascii_lowercase())
+    } else {
+        return trimmed.to_string();
+    };
+    if norm_ext.len() <= 1 || norm_ext.len() > 10 {
+        return trimmed.to_string();
+    }
+    if trimmed.to_ascii_lowercase().ends_with(&norm_ext) {
+        return trimmed.to_string();
+    }
+    if let Some(existing) = extract_extension_from_name(trimmed) {
+        // Keep an already-present recognized file extension (avoid `movie.mkv.mp4`).
+        if matches!(
+            existing.as_str(),
+            ".mp4" | ".m4v" | ".mkv" | ".webm" | ".mov" | ".avi" | ".ts"
+                | ".mp3" | ".m4a" | ".aac" | ".flac" | ".wav" | ".ogg"
+                | ".zip" | ".tar" | ".gz" | ".7z" | ".rar" | ".iso"
+                | ".pdf" | ".png" | ".jpg" | ".jpeg" | ".webp" | ".gif"
+                | ".torrent" | ".metalink" | ".meta4" | ".bin" | ".exe" | ".apk" | ".dmg"
+        ) {
+            return trimmed.to_string();
+        }
+    }
+    let max_stem = 120usize.saturating_sub(norm_ext.len());
+    let mut stem = trimmed.to_string();
+    if stem.len() > max_stem {
+        stem.truncate(max_stem);
+        while !stem.is_char_boundary(stem.len()) && !stem.is_empty() {
+            stem.pop();
+        }
+        stem = stem.trim_end().to_string();
+    }
+    format!("{stem}{norm_ext}")
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedRedirect {
+    pub final_url: Url,
+    pub cd_filename: Option<String>,
+    pub content_type: Option<String>,
+    pub content_length: Option<u64>,
+    pub hops: usize,
+}
+
+fn parse_cd_raw_filename(raw: &str) -> Option<String> {
+    for part in raw.split(';').map(str::trim) {
+        let lower = part.to_ascii_lowercase();
+        if let Some(rest) = lower
+            .starts_with("filename*=")
+            .then(|| &part["filename*=".len()..])
+        {
+            let val = rest.trim().trim_matches('"');
+            let encoded = val.split_once("''").map(|(_, e)| e).unwrap_or(val);
+            let decoded = percent_decode_utf8(encoded).trim().to_string();
+            if !decoded.is_empty() {
+                return Some(decoded);
+            }
+        }
+    }
+    for part in raw.split(';').map(str::trim) {
+        let lower = part.to_ascii_lowercase();
+        if let Some(rest) = lower
+            .starts_with("filename=")
+            .then(|| &part["filename=".len()..])
+        {
+            let decoded = percent_decode_utf8(rest.trim().trim_matches('"'))
+                .trim()
+                .to_string();
+            if !decoded.is_empty() {
+                return Some(decoded);
+            }
+        }
+    }
+    None
+}
+
+/// Follows HTTP redirects (301/302/303/307/308) with SSRF validation and DNS pinning
+/// at every hop, using a fresh TLS connection per hop so cross-subdomain CDNs (e.g.
+/// Cloudflare SNI checks on `www.*` -> `videos.*`) never hit TLS socket reuse 403s.
+/// Falls back from HEAD to `GET Range: bytes=0-0` if HEAD is rejected (403/405/501).
+pub async fn resolve_redirect_url(
+    raw_url: &str,
+    headers: &HeaderMap,
+    timeout_secs: u64,
+) -> Result<ResolvedRedirect, String> {
+    let (mut current, mut addrs) = validate_and_resolve_public_url(raw_url).await?;
+    let mut hops = 0usize;
+    let per_hop_timeout = Duration::from_secs(timeout_secs.clamp(3, 25));
+
+    for _ in 0..=MAX_REDIRECTS {
+        let mut builder = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(8))
+            .timeout(per_hop_timeout);
+        if let Some(host) = current.host_str() {
+            let bare = host.trim_matches(|c| c == '[' || c == ']');
+            if bare.parse::<IpAddr>().is_err() && !addrs.is_empty() {
+                builder = builder.resolve_to_addrs(host, &addrs);
+            }
+        }
+        let hop_client = builder
+            .build()
+            .map_err(|e| format!("Build pinned HTTP client failed: {e}"))?;
+
+        let mut resp = hop_client
+            .request(Method::HEAD, current.clone())
+            .headers(headers.clone())
+            .send()
+            .await
+            .map_err(|e| format!("Redirect probe failed: {e}"))?;
+
+        if matches!(
+            resp.status(),
+            StatusCode::FORBIDDEN | StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED
+        ) {
+            let mut get_hdrs = headers.clone();
+            get_hdrs.insert(reqwest::header::RANGE, HeaderValue::from_static("bytes=0-0"));
+            if let Ok(r2) = hop_client
+                .request(Method::GET, current.clone())
+                .headers(get_hdrs)
+                .send()
+                .await
+            {
+                resp = r2;
+            }
+        }
+
+        if is_redirect_status(resp.status()) {
+            let loc = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| "Redirect without Location header".to_string())?;
+            let next = current
+                .join(loc)
+                .map_err(|e| format!("Invalid redirect Location: {e}"))?;
+            let (validated, next_addrs) = validate_and_resolve_public_url(next.as_str()).await?;
+            current = validated;
+            addrs = next_addrs;
+            hops += 1;
+            continue;
+        }
+
+        let cd_filename = resp
+            .headers()
+            .get(reqwest::header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_cd_raw_filename);
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(ToString::to_string);
+        let content_length = resp
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|cr| cr.rsplit('/').next())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .filter(|&n| n > 0)
+            .or_else(|| {
+                resp.headers()
+                    .get(reqwest::header::CONTENT_LENGTH)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .filter(|&n| n > 0)
+            });
+
+        return Ok(ResolvedRedirect {
+            final_url: current,
+            cd_filename,
+            content_type,
+            content_length,
+            hops,
+        });
+    }
+    Err("Too many redirects".to_string())
+}
+
 pub fn sanitize_filename(raw: &str, fallback_ext: &str) -> String {
     let base = raw
         .trim()
@@ -730,5 +1078,46 @@ mod tests {
             assert!(!is_blocked_ip("2002:0808:0808::".parse().unwrap()));
             assert!(!is_blocked_ip("64:ff9b::8.8.8.8".parse().unwrap()));
         });
+    }
+
+    #[test]
+    fn magnet_torrent_and_extension_helpers() {
+        let mag = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Ubuntu+24.04+Desktop";
+        assert!(is_magnet_uri(mag));
+        assert!(is_torrent_url(mag));
+        assert!(is_http_or_magnet_url(mag));
+        assert_eq!(magnet_display_name(mag), Some("Ubuntu 24.04 Desktop".to_string()));
+        assert_eq!(
+            magnet_info_hash(mag),
+            Some("0123456789abcdef0123456789abcdef01234567".to_string())
+        );
+
+        assert!(is_torrent_url("https://example.com/files/linux.TORRENT?token=abc"));
+        assert!(!is_torrent_url("https://example.com/video.mp4"));
+        assert!(is_metalink_url("https://example.com/a.meta4?x=1"));
+        assert!(is_metalink_url("https://example.com/a.metalink"));
+
+        let pexels = Url::parse("https://videos.pexels.com/video-files/6567877/6567877-uhd_4096_2160_25fps.mp4").unwrap();
+        assert_eq!(
+            infer_filename_extension(&pexels, None, Some("video/mp4")),
+            Some(".mp4".to_string())
+        );
+        assert_eq!(
+            ensure_filename_extension("6567877-uhd 4096 2160 25fps", ".mp4"),
+            "6567877-uhd 4096 2160 25fps.mp4"
+        );
+        assert_eq!(
+            ensure_filename_extension("movie.mkv", ".mp4"),
+            "movie.mkv"
+        );
+        let redir_no_ext = Url::parse("https://cdn.example.com/download?id=9").unwrap();
+        assert_eq!(
+            infer_filename_extension(&redir_no_ext, Some("clip.webm"), Some("application/octet-stream")),
+            Some(".webm".to_string())
+        );
+        assert_eq!(
+            infer_filename_extension(&redir_no_ext, None, Some("video/mp4; charset=binary")),
+            Some(".mp4".to_string())
+        );
     }
 }

@@ -8,8 +8,10 @@ pub mod ssrf;
 pub mod thumbnails;
 
 use crate::aria2::{
-    aria2_add_uris, aria2_control, aria2_snapshot, forward_jsonrpc_raw, purge_existing_aria2_target,
-    run_aria2_download, unique_filename,
+    aria2_add_encoded_file, aria2_add_uris, aria2_control, aria2_get_files,
+    aria2_get_global_options, aria2_get_peers, aria2_get_task_options, aria2_set_global_options,
+    aria2_set_task_options, aria2_snapshot, forward_jsonrpc_raw, purge_existing_aria2_target,
+    run_aria2_download, unique_filename, Aria2TaskOptions,
 };
 use crate::auth::{
     AuthManager, AuthUser, HasAuth, FILE_LINK_TTL_SECS, SESSION_COOKIE_NAME, SESSION_TTL_SECS,
@@ -23,9 +25,13 @@ use crate::hls::{inspect_media_url, looks_like_hls, run_ffmpeg_direct, run_paral
 pub use crate::models::AppConfig;
 use crate::models::{
     CreateDownloadRequest, DownloadJob, DownloadMode, DownloadOutcome, InspectRequest,
-    JobStatus, ResumeDownloadRequest, UpdateConnectionsRequest,
+    InspectResponse, JobStatus, ResumeDownloadRequest, UpdateConnectionsRequest,
 };
-use crate::ssrf::{derive_name_from_url, is_generic_placeholder_name, validate_public_url};
+use crate::ssrf::{
+    derive_name_from_url, is_generic_placeholder_name, is_magnet_uri, is_metalink_url,
+    is_torrent_url, magnet_display_name, validate_public_url,
+};
+use base64::{engine::general_purpose::STANDARD as B64STD, Engine as _};
 use crate::thumbnails::{
     is_valid_thumb_asset, is_valid_thumb_key, is_video_rel_path, ThumbnailManager,
     SPRITE_FILENAME, VTT_FILENAME,
@@ -192,6 +198,32 @@ struct Aria2AddBody {
     dir: Option<String>,
     connections: Option<usize>,
     headers: Option<HashMap<String, String>>,
+    #[serde(default)]
+    separate_tasks: Option<bool>,
+    #[serde(flatten, default)]
+    options: Aria2TaskOptions,
+}
+
+#[derive(Deserialize)]
+struct Aria2TorrentUploadBody {
+    #[serde(default)]
+    kind: Option<String>,
+    data_base64: String,
+    #[serde(default)]
+    filename: Option<String>,
+    #[serde(default)]
+    dir: Option<String>,
+    #[serde(flatten, default)]
+    options: Aria2TaskOptions,
+}
+
+#[derive(Deserialize)]
+struct Aria2TorrentFromFileBody {
+    path: String,
+    #[serde(default)]
+    dir: Option<String>,
+    #[serde(flatten, default)]
+    options: Aria2TaskOptions,
 }
 
 #[derive(Deserialize)]
@@ -459,9 +491,30 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/aria2/status", get(api_aria2_status))
         .route("/api/aria2/add", post(api_aria2_add))
+        .route(
+            "/api/aria2/torrent",
+            post(api_aria2_add_torrent).layer(DefaultBodyLimit::max(24 * 1024 * 1024)),
+        )
+        .route("/api/aria2/torrent-from-file", post(api_aria2_torrent_from_file))
         .route("/api/aria2/action", post(api_aria2_action))
-        .route("/api/aria2/rpc", post(api_aria2_jsonrpc))
-        .route("/jsonrpc", post(api_aria2_jsonrpc))
+        .route("/api/aria2/tasks/{gid}/files", get(api_aria2_task_files))
+        .route("/api/aria2/tasks/{gid}/peers", get(api_aria2_task_peers))
+        .route(
+            "/api/aria2/tasks/{gid}/options",
+            get(api_aria2_get_task_options).post(api_aria2_set_task_options),
+        )
+        .route(
+            "/api/aria2/options",
+            get(api_aria2_get_global_options).post(api_aria2_set_global_options),
+        )
+        .route(
+            "/api/aria2/rpc",
+            post(api_aria2_jsonrpc).layer(DefaultBodyLimit::max(24 * 1024 * 1024)),
+        )
+        .route(
+            "/jsonrpc",
+            post(api_aria2_jsonrpc).layer(DefaultBodyLimit::max(24 * 1024 * 1024)),
+        )
         .route("/api/files/{*name}", get(api_serve_file).delete(api_delete_file))
         .route("/api/thumbs/{*path}", get(api_thumbs_status))
         .route("/api/thumb-asset/{key}/{asset}", get(api_serve_thumb_asset))
@@ -692,7 +745,7 @@ async fn api_auth_token(user: AuthUser) -> impl IntoResponse {
     Json(json!({"authenticated": true, "user": user.username, "token": user.token}))
 }
 
-async fn api_serve_userscript(_user: AuthUser) -> Response {
+async fn api_serve_userscript(_user: AuthUser, headers: HeaderMap) -> Response {
     let override_path = std::env::var("NESTHUB_USERSCRIPT_PATH")
         .or_else(|_| std::env::var("HLS_USERSCRIPT_PATH"))
         .ok()
@@ -702,12 +755,48 @@ async fn api_serve_userscript(_user: AuthUser) -> Response {
             local.exists().then(|| local.to_string_lossy().into_owned())
         });
 
-    let js = match override_path {
+    let mut js = match override_path {
         Some(p) => tokio::fs::read_to_string(&p)
             .await
             .unwrap_or_else(|_| DEFAULT_USERSCRIPT_JS.to_string()),
         None => DEFAULT_USERSCRIPT_JS.to_string(),
     };
+
+    if let Some(host_raw) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
+        let host_clean: String = host_raw
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'))
+            .collect();
+        if !host_clean.is_empty() {
+            let proto = headers
+                .get("x-forwarded-proto")
+                .and_then(|v| v.to_str().ok())
+                .filter(|p| p.eq_ignore_ascii_case("https") || p.eq_ignore_ascii_case("http"))
+                .map(|p| p.to_ascii_lowercase())
+                .unwrap_or_else(|| "http".to_string());
+            let host_only = match host_clean.rsplit_once(':') {
+                Some((h, p)) if !h.contains(']') && p.chars().all(|c| c.is_ascii_digit()) => h,
+                _ => host_clean.as_str(),
+            };
+            let dynamic_origin = format!("{proto}://{host_clean}");
+            js = js
+                .replace(
+                    "const DEFAULT_SERVER_ORIGIN = \"http://127.0.0.1:8090\";",
+                    &format!("const DEFAULT_SERVER_ORIGIN = \"{dynamic_origin}\";"),
+                )
+                .replace(
+                    "// @namespace    http://127.0.0.1:8090/",
+                    &format!("// @namespace    {dynamic_origin}/"),
+                );
+            if host_only != "127.0.0.1" && host_only != "localhost" {
+                js = js.replace(
+                    "// @connect      localhost",
+                    &format!("// @connect      localhost\n// @connect      {host_only}"),
+                );
+            }
+        }
+    }
 
     Response::builder()
         .status(StatusCode::OK)
@@ -844,7 +933,39 @@ async fn api_inspect(
     State(state): State<AppState>,
     Json(body): Json<InspectRequest>,
 ) -> Response {
-    match inspect_media_url(&state.client, &body.url, &body.headers).await {
+    let trimmed = body.url.trim();
+    if is_magnet_uri(trimmed) || is_torrent_url(trimmed) || is_metalink_url(trimmed) {
+        let is_ml = is_metalink_url(trimmed);
+        let suggested = if is_magnet_uri(trimmed) {
+            magnet_display_name(trimmed)
+        } else {
+            derive_name_from_url(trimmed)
+        };
+        return Json(InspectResponse {
+            kind: if is_ml { "metalink" } else { "torrent" }.to_string(),
+            variants: Vec::new(),
+            segment_count: None,
+            duration_secs: None,
+            estimated_bytes: None,
+            encrypted: false,
+            is_live: false,
+            content_format: Some(if is_magnet_uri(trimmed) {
+                "magnet".to_string()
+            } else if is_ml {
+                "metalink".to_string()
+            } else {
+                "torrent".to_string()
+            }),
+            health_status: Some("healthy".to_string()),
+            health_note: Some("Handled automatically by Aria2 BitTorrent/Metalink engine".to_string()),
+            segments_probed: None,
+            segments_healthy: None,
+            segments_broken: None,
+            suggested_name: suggested,
+        })
+        .into_response();
+    }
+    match inspect_media_url(&state.client, trimmed, &body.headers).await {
         Ok(res) => Json(res).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
     }
@@ -1063,6 +1184,7 @@ async fn api_get_stats(_user: AuthUser, State(state): State<AppState>) -> impl I
 async fn api_list_downloads(_user: AuthUser, State(state): State<AppState>) -> impl IntoResponse {
     let jobs = state.jobs.read().await.clone();
     let mut disk_files = Vec::new();
+    let mut disk_dirs = Vec::new();
     let mut file_sigs: HashMap<String, Value> = HashMap::new();
     for j in &jobs {
         if let Some(ref out_file) = j.output_file {
@@ -1075,8 +1197,10 @@ async fn api_list_downloads(_user: AuthUser, State(state): State<AppState>) -> i
     if let Ok(mut entries) = tokio::fs::read_dir(&state.config.download_dir).await {
         while let Ok(Some(entry)) = entries.next_entry().await {
             if let Ok(meta) = entry.metadata().await {
-                if meta.is_file() {
-                    let name = entry.file_name().to_string_lossy().to_string();
+                let name = entry.file_name().to_string_lossy().to_string();
+                if meta.is_dir() {
+                    disk_dirs.push(name);
+                } else if meta.is_file() {
                     let modified = meta
                         .modified()
                         .ok()
@@ -1102,13 +1226,15 @@ async fn api_list_downloads(_user: AuthUser, State(state): State<AppState>) -> i
             .cmp(a["modified_at"].as_str().unwrap_or(""))
     });
     let stats = collect_stats_snapshot(&state).await;
-    Json(json!({"jobs": jobs, "files": disk_files, "file_sigs": file_sigs, "stats": stats}))
+    Json(json!({"jobs": jobs, "files": disk_files, "dirs": disk_dirs, "file_sigs": file_sigs, "stats": stats}))
 }
 
 async fn enqueue_download_job(state: &AppState, mut body: CreateDownloadRequest) -> Result<DownloadJob, String> {
     if matches!(body.mode, DownloadMode::Auto) {
         if let Some(ext) = state.ext_for_auto(&body.url, body.ext.as_ref(), &body.extra) {
             body.mode = DownloadMode::Extension(ext.id().to_string());
+        } else if is_magnet_uri(&body.url) || is_torrent_url(&body.url) || is_metalink_url(&body.url) {
+            body.mode = DownloadMode::Aria2;
         }
     }
 
@@ -1126,6 +1252,11 @@ async fn enqueue_download_job(state: &AppState, mut body: CreateDownloadRequest)
         body.url = plan.canonical_url;
         body.ext = Some(plan.ext_opts);
         (Some(ext), plan.ext_meta, plan.default_connections)
+    } else if is_magnet_uri(&body.url) {
+        if !matches!(body.mode, DownloadMode::Aria2) {
+            return Err("Magnet URIs require the Aria2 engine".to_string());
+        }
+        (None, None, None)
     } else {
         validate_public_url(&body.url).await?;
         (None, None, None)
@@ -1144,12 +1275,22 @@ async fn enqueue_download_job(state: &AppState, mut body: CreateDownloadRequest)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
-    let url_derived_name = derive_name_from_url(&body.url);
+    let url_derived_name = if is_magnet_uri(&body.url) {
+        magnet_display_name(&body.url)
+    } else {
+        derive_name_from_url(&body.url)
+    };
     let title = match requested_name {
         Some(ref name) if !is_generic_placeholder_name(name) => name.clone(),
         other => url_derived_name
             .or(other)
-            .unwrap_or_else(|| "video".to_string()),
+            .unwrap_or_else(|| {
+                if is_magnet_uri(&body.url) {
+                    "Magnet Torrent".to_string()
+                } else {
+                    "video".to_string()
+                }
+            }),
     };
 
     let job = DownloadJob {
@@ -1310,7 +1451,15 @@ async fn restart_existing_job(
         }
     } else {
         if let Some(ref trimmed) = next_url_override {
-            if let Err(e) = validate_public_url(trimmed).await {
+            if is_magnet_uri(trimmed) {
+                if !matches!(snapshot_job.mode, DownloadMode::Aria2 | DownloadMode::Auto) {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({"error": "Magnet URIs require the Aria2 engine"})),
+                    )
+                        .into_response();
+                }
+            } else if let Err(e) = validate_public_url(trimmed).await {
                 return (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response();
             }
         }
@@ -1629,6 +1778,8 @@ async fn execute_job(
         DownloadMode::Auto => {
             if let Some(ext) = state.ext_for_auto(&req.url, req.ext.as_ref(), &req.extra) {
                 DownloadMode::Extension(ext.id().to_string())
+            } else if is_magnet_uri(&req.url) || is_torrent_url(&req.url) || is_metalink_url(&req.url) {
+                DownloadMode::Aria2
             } else if looks_like_hls(&req.url) {
                 DownloadMode::Parallel
             } else {
@@ -1924,14 +2075,23 @@ async fn api_delete_download(
         let mut file_deleted = false;
         if q.delete_file.unwrap_or(false) {
             if let Some(fname) = job.output_file {
-                if !fname.contains('/') && !fname.contains('\\') && !fname.contains("..") {
-                    if tokio::fs::remove_file(state.config.download_dir.join(&fname))
-                        .await
-                        .is_ok()
-                    {
-                        file_deleted = true;
+                if let Ok((abs, clean)) = resolve_safe_rel_path(&state.config.download_dir, &fname, true) {
+                    if !clean.is_empty() {
+                        let is_dir = tokio::fs::metadata(&abs).await.is_ok_and(|m| m.is_dir());
+                        let rm_res = if is_dir {
+                            tokio::fs::remove_dir_all(&abs).await
+                        } else {
+                            tokio::fs::remove_file(&abs).await
+                        };
+                        if rm_res.is_ok() {
+                            file_deleted = true;
+                        }
+                        if is_dir {
+                            state.thumbs.cleanup_for_prefix(&clean).await;
+                        } else {
+                            state.thumbs.cleanup_for_rel(&clean).await;
+                        }
                     }
-                    state.thumbs.cleanup_for_rel(&fname).await;
                 }
             }
         }
@@ -2309,9 +2469,22 @@ async fn api_aria2_status(_user: AuthUser, State(state): State<AppState>) -> imp
             &state.client,
             &state.config.aria2_rpc_url,
             &state.config.aria2_rpc_secret,
+            &state.config.download_dir,
         )
         .await,
     )
+}
+
+async fn resolve_aria2_target_dir(
+    root: &Path,
+    dir_rel: &str,
+) -> Result<std::path::PathBuf, (StatusCode, &'static str)> {
+    let (target_dir, _) = resolve_safe_rel_path(root, dir_rel, false)?;
+    if tokio::fs::create_dir_all(&target_dir).await.is_err() {
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, "Could not create subfolder"));
+    }
+    let (canon_dir, _) = resolve_safe_rel_path(root, dir_rel, true)?;
+    Ok(canon_dir)
 }
 
 async fn api_aria2_add(
@@ -2320,23 +2493,296 @@ async fn api_aria2_add(
     Json(body): Json<Aria2AddBody>,
 ) -> Response {
     let dir_rel = body.dir.as_deref().unwrap_or("");
-    let (target_dir, _) = match resolve_safe_rel_path(&state.config.download_dir, dir_rel, true) {
-        Ok(res) => res,
+    let target_dir = match resolve_aria2_target_dir(&state.config.download_dir, dir_rel).await {
+        Ok(d) => d,
         Err((st, msg)) => return (st, Json(json!({"error": msg}))).into_response(),
     };
+    let clean_urls: Vec<String> = body
+        .urls
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if clean_urls.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "Provide at least one valid http(s) or magnet URI"})),
+        )
+            .into_response();
+    }
+    let conns = body.connections.unwrap_or(8);
+    let separate = body.separate_tasks.unwrap_or(false) && clean_urls.len() > 1;
+    if separate {
+        let mut gids = Vec::new();
+        let mut errors = Vec::new();
+        for u in clean_urls {
+            match aria2_add_uris(
+                &state.client,
+                &state.config.aria2_rpc_url,
+                &state.config.aria2_rpc_secret,
+                &target_dir,
+                vec![u.clone()],
+                None,
+                conns,
+                body.headers.clone(),
+                Some(&body.options),
+            )
+            .await
+            {
+                Ok(gid) => gids.push(gid),
+                Err(e) => errors.push(format!("{u}: {e}")),
+            }
+        }
+        if gids.is_empty() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": errors.join("; "), "errors": errors})),
+            )
+                .into_response();
+        }
+        return Json(json!({"ok": true, "gid": gids[0], "gids": gids, "errors": errors}))
+            .into_response();
+    }
     match aria2_add_uris(
         &state.client,
         &state.config.aria2_rpc_url,
         &state.config.aria2_rpc_secret,
         &target_dir,
-        body.urls,
+        clean_urls,
         body.filename,
-        body.connections.unwrap_or(8),
+        conns,
         body.headers,
+        Some(&body.options),
     )
     .await
     {
-        Ok(gid) => Json(json!({"ok": true, "gid": gid})).into_response(),
+        Ok(gid) => Json(json!({"ok": true, "gid": gid, "gids": [gid]})).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+async fn api_aria2_add_torrent(
+    _user: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<Aria2TorrentUploadBody>,
+) -> Response {
+    let dir_rel = body.dir.as_deref().unwrap_or("");
+    let target_dir = match resolve_aria2_target_dir(&state.config.download_dir, dir_rel).await {
+        Ok(d) => d,
+        Err((st, msg)) => return (st, Json(json!({"error": msg}))).into_response(),
+    };
+    let raw_b64 = body
+        .data_base64
+        .split_once(',')
+        .map(|(_, rest)| rest)
+        .unwrap_or(&body.data_base64)
+        .trim();
+    let bytes = match B64STD.decode(raw_b64) {
+        Ok(b) => b,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": format!("Invalid base64 torrent payload: {e}")})),
+            )
+                .into_response()
+        }
+    };
+    let inferred_kind = body
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_else(|| {
+            let fname_low = body.filename.as_deref().unwrap_or("").to_ascii_lowercase();
+            if fname_low.ends_with(".metalink") || fname_low.ends_with(".meta4") {
+                "metalink".to_string()
+            } else {
+                "torrent".to_string()
+            }
+        });
+    match aria2_add_encoded_file(
+        &state.client,
+        &state.config.aria2_rpc_url,
+        &state.config.aria2_rpc_secret,
+        &target_dir,
+        &inferred_kind,
+        &bytes,
+        Some(&body.options),
+    )
+    .await
+    {
+        Ok(gid) => Json(json!({"ok": true, "gid": gid, "kind": inferred_kind})).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+async fn api_aria2_torrent_from_file(
+    _user: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<Aria2TorrentFromFileBody>,
+) -> Response {
+    let (src_abs, src_clean) =
+        match resolve_safe_rel_path(&state.config.download_dir, &body.path, true) {
+            Ok(res) if !res.1.is_empty() => res,
+            Ok(_) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": "Invalid torrent file path"})),
+                )
+                    .into_response()
+            }
+            Err((st, msg)) => return (st, Json(json!({"error": msg}))).into_response(),
+        };
+    let low = src_clean.to_ascii_lowercase();
+    let kind = if low.ends_with(".metalink") || low.ends_with(".meta4") {
+        "metalink"
+    } else if low.ends_with(".torrent") {
+        "torrent"
+    } else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "Selected file must be a .torrent, .metalink, or .meta4 file"})),
+        )
+            .into_response();
+    };
+    let bytes = match tokio::fs::read(&src_abs).await {
+        Ok(b) => b,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": format!("Failed reading file: {e}")})),
+            )
+                .into_response()
+        }
+    };
+    let default_dir = src_clean.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+    let dir_rel = body.dir.as_deref().unwrap_or(default_dir);
+    let target_dir = match resolve_aria2_target_dir(&state.config.download_dir, dir_rel).await {
+        Ok(d) => d,
+        Err((st, msg)) => return (st, Json(json!({"error": msg}))).into_response(),
+    };
+    match aria2_add_encoded_file(
+        &state.client,
+        &state.config.aria2_rpc_url,
+        &state.config.aria2_rpc_secret,
+        &target_dir,
+        kind,
+        &bytes,
+        Some(&body.options),
+    )
+    .await
+    {
+        Ok(gid) => Json(json!({"ok": true, "gid": gid, "kind": kind})).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+async fn api_aria2_task_files(
+    _user: AuthUser,
+    State(state): State<AppState>,
+    AxumPath(gid): AxumPath<String>,
+) -> Response {
+    match aria2_get_files(
+        &state.client,
+        &state.config.aria2_rpc_url,
+        &state.config.aria2_rpc_secret,
+        &state.config.download_dir,
+        gid.trim(),
+    )
+    .await
+    {
+        Ok(val) => Json(val).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+async fn api_aria2_task_peers(
+    _user: AuthUser,
+    State(state): State<AppState>,
+    AxumPath(gid): AxumPath<String>,
+) -> Response {
+    match aria2_get_peers(
+        &state.client,
+        &state.config.aria2_rpc_url,
+        &state.config.aria2_rpc_secret,
+        gid.trim(),
+    )
+    .await
+    {
+        Ok(val) => Json(val).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+async fn api_aria2_get_task_options(
+    _user: AuthUser,
+    State(state): State<AppState>,
+    AxumPath(gid): AxumPath<String>,
+) -> Response {
+    match aria2_get_task_options(
+        &state.client,
+        &state.config.aria2_rpc_url,
+        &state.config.aria2_rpc_secret,
+        gid.trim(),
+    )
+    .await
+    {
+        Ok(val) => Json(val).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+async fn api_aria2_set_task_options(
+    _user: AuthUser,
+    State(state): State<AppState>,
+    AxumPath(gid): AxumPath<String>,
+    Json(payload): Json<Value>,
+) -> Response {
+    match aria2_set_task_options(
+        &state.client,
+        &state.config.aria2_rpc_url,
+        &state.config.aria2_rpc_secret,
+        gid.trim(),
+        &payload,
+    )
+    .await
+    {
+        Ok(val) => Json(val).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+async fn api_aria2_get_global_options(
+    _user: AuthUser,
+    State(state): State<AppState>,
+) -> Response {
+    match aria2_get_global_options(
+        &state.client,
+        &state.config.aria2_rpc_url,
+        &state.config.aria2_rpc_secret,
+    )
+    .await
+    {
+        Ok(val) => Json(val).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+async fn api_aria2_set_global_options(
+    _user: AuthUser,
+    State(state): State<AppState>,
+    Json(payload): Json<Value>,
+) -> Response {
+    match aria2_set_global_options(
+        &state.client,
+        &state.config.aria2_rpc_url,
+        &state.config.aria2_rpc_secret,
+        &payload,
+    )
+    .await
+    {
+        Ok(val) => Json(val).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
     }
 }
@@ -2350,18 +2796,19 @@ async fn api_aria2_action(
         &state.client,
         &state.config.aria2_rpc_url,
         &state.config.aria2_rpc_secret,
+        &state.config.download_dir,
         body.action.trim(),
         body.gid.as_deref(),
     )
     .await
     {
         Ok(res) => {
-            if matches!(body.action.trim(), "remove" | "purge") {
+            if matches!(body.action.trim(), "remove" | "delete_files" | "purge") {
                 let _ = state
                     .events_tx
                     .send(json!({"type": "files_changed"}).to_string());
             }
-            Json(json!({"ok": true, "result": res["result"]})).into_response()
+            Json(json!({"ok": true, "result": res["result"], "deleted_files": res.get("deleted_files")})).into_response()
         }
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
     }

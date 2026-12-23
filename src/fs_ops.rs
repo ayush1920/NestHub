@@ -56,6 +56,10 @@ pub fn detect_mime_type(name: &str) -> &'static str {
         "application/json; charset=utf-8"
     } else if lower.ends_with(".vtt") {
         "text/vtt; charset=utf-8"
+    } else if lower.ends_with(".torrent") {
+        "application/x-bittorrent"
+    } else if lower.ends_with(".meta4") || lower.ends_with(".metalink") {
+        "application/metalink4+xml"
     } else if lower.ends_with(".txt") || lower.ends_with(".log") || lower.ends_with(".srt") || lower.ends_with(".conf") || lower.ends_with(".md") {
         "text/plain; charset=utf-8"
     } else {
@@ -88,6 +92,10 @@ pub fn classify_file_kind(name: &str, is_dir: bool) -> &'static str {
         .any(|ext| lower.ends_with(ext))
     {
         "text"
+    } else if lower.ends_with(".torrent") {
+        "torrent"
+    } else if lower.ends_with(".meta4") || lower.ends_with(".metalink") {
+        "metalink"
     } else if [".zip", ".tar", ".gz", ".7z", ".rar"]
         .iter()
         .any(|ext| lower.ends_with(ext))
@@ -163,14 +171,20 @@ pub fn resolve_safe_rel_path(
         return Ok((canon_target, rel_clean));
     }
 
-    if let Some(parent) = joined.parent() {
-        if parent.exists() {
-            let canon_parent = std::fs::canonicalize(parent)
+    if parts.is_empty() {
+        return Ok((canon_root, rel_clean));
+    }
+    let mut check = joined.parent();
+    while let Some(anc) = check {
+        if anc.exists() {
+            let canon_parent = std::fs::canonicalize(anc)
                 .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid parent folder"))?;
             if !canon_parent.starts_with(&canon_root) {
                 return Err((StatusCode::FORBIDDEN, "Parent escapes download root"));
             }
+            break;
         }
+        check = anc.parent();
     }
     Ok((joined, rel_clean))
 }
@@ -282,10 +296,24 @@ pub fn render_ariang_html(raw_html: &str, proto: &str, host: &str, port: &str) -
     let mut out = if raw_html.contains(default_target) {
         raw_html.replacen(default_target, &patched_default, 1)
     } else {
-        raw_html.to_string()
+        // Also handle pre-patched AriaNg copies that may carry a hardcoded secret or host.
+        if let Some(start) = raw_html.find("rpcAlias:\"") {
+            if let Some(rel_end) = raw_html[start..].find(",settingHistory:") {
+                let block = &raw_html[start..start + rel_end];
+                if block.contains("rpcInterface:\"") && block.contains("secret:\"") {
+                    format!("{}{}{}", &raw_html[..start], patched_default, &raw_html[start + rel_end..])
+                } else {
+                    raw_html.to_string()
+                }
+            } else {
+                raw_html.to_string()
+            }
+        } else {
+            raw_html.to_string()
+        }
     };
 
-    let sync_script = r##"<script>(function(){try{var p=location.protocol==="https:"?"https":"http";var h=location.hostname;var pt=location.port||(p==="https"?"443":"80");var raw=localStorage.getItem("AriaNg.Options");var opts=raw?JSON.parse(raw):{};if(opts&&typeof opts==="object"){opts.rpcAlias="NestHub Aria2";opts.rpcHost=h;opts.rpcPort=String(pt);opts.rpcInterface="jsonrpc";opts.protocol=p;opts.httpMethod="POST";opts.secret="";localStorage.setItem("AriaNg.Options",JSON.stringify(opts));}}catch(_){}if(window.top===window.self){window.addEventListener("DOMContentLoaded",function(){if(document.getElementById("nh-return-bar"))return;var b=document.createElement("div");b.id="nh-return-bar";b.style.cssText="position:fixed;bottom:14px;right:14px;z-index:99999;display:flex;gap:6px;background:rgba(10,10,10,.92);border:1px solid #303030;border-radius:10px;padding:6px 8px;box-shadow:0 12px 30px rgba(0,0,0,.55);font:600 12px/1.2 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;";var mk=function(href,txt,pri){var a=document.createElement("a");a.href=href;a.textContent=txt;a.style.cssText="text-decoration:none;padding:7px 10px;border-radius:7px;color:"+(pri?"#050505":"#F5F5F5")+";background:"+(pri?"#19C37D":"#171717")+";border:1px solid "+(pri?"#19C37D":"#303030")+";";return a;};b.appendChild(mk("/","Workbench",true));b.appendChild(mk("/files/","Files",false));b.appendChild(mk("/ariang/","Native Aria2",false));document.body.appendChild(b);});}})();</script>"##;
+    let sync_script = r##"<script>(function(){try{var p=location.protocol==="https:"?"https":"http";var h=location.hostname;var pt=location.port||(p==="https"?"443":"80");var raw=localStorage.getItem("AriaNg.Options");var opts=raw?JSON.parse(raw):{};if(opts&&typeof opts==="object"){opts.rpcAlias="NestHub Aria2";opts.rpcHost=h;opts.rpcPort=String(pt);opts.rpcInterface="jsonrpc";opts.protocol=p;opts.httpMethod="POST";opts.secret="";localStorage.setItem("AriaNg.Options",JSON.stringify(opts));}}catch(_){}if(window.top===window.self){window.addEventListener("DOMContentLoaded",function(){if(document.getElementById("nh-return-bar"))return;var b=document.createElement("div");b.id="nh-return-bar";b.style.cssText="position:fixed;bottom:14px;right:14px;z-index:99999;display:flex;gap:6px;background:rgba(10,10,10,.92);border:1px solid #303030;border-radius:10px;padding:6px 8px;box-shadow:0 12px 30px rgba(0,0,0,.55);font:600 12px/1.2 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;";var mk=function(href,txt,pri){var a=document.createElement("a");a.href=href;a.textContent=txt;a.style.cssText="text-decoration:none;padding:7px 10px;border-radius:7px;color:"+(pri?"#050505":"#F5F5F5")+";background:"+(pri?"#19C37D":"#171717")+";border:1px solid "+(pri?"#19C37D":"#303030")+";";return a;};b.appendChild(mk("/","Workbench",true));b.appendChild(mk("/files/","Files",false));b.appendChild(mk("/ariang/","Aria2 Manager",false));document.body.appendChild(b);});}})();</script>"##;
     if let Some(pos) = out.rfind("</head>") {
         out.insert_str(pos, sync_script);
     } else {
@@ -311,11 +339,37 @@ mod tests {
     }
 
     #[test]
+    fn safe_rel_paths_allow_root_and_new_subdirs() {
+        let base = std::env::temp_dir().join(format!("nesthub_fs_ops_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let canon_base = std::fs::canonicalize(&base).unwrap();
+
+        let (root_path, root_rel) = resolve_safe_rel_path(&base, "", false).unwrap();
+        assert_eq!(root_path, canon_base);
+        assert_eq!(root_rel, "");
+
+        let (nested_path, nested_rel) = resolve_safe_rel_path(&base, "Movies/2026", false).unwrap();
+        assert_eq!(nested_path, canon_base.join("Movies").join("2026"));
+        assert_eq!(nested_rel, "Movies/2026");
+
+        assert!(resolve_safe_rel_path(&base, "../outside", false).is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn ariang_rewriter_injects_dynamic_origin_without_secret() {
         let sample = "<html><head></head><body>rpcAlias:\"\",rpcHost:\"\",rpcPort:\"6800\",rpcInterface:\"jsonrpc\",protocol:\"http\",httpMethod:\"POST\",rpcRequestHeaders:\"\",secret:\"\"</body></html>";
         let rendered = render_ariang_html(sample, "https", "media.example.com", "443");
         assert!(rendered.contains("rpcHost:\"media.example.com\",rpcPort:\"443\",rpcInterface:\"jsonrpc\",protocol:\"https\""));
         assert!(rendered.contains("secret:\"\""));
         assert!(rendered.contains("nh-return-bar"));
+
+        let legacy = "<html><head></head><body>rpcAlias:\"Oracle VM\",rpcHost:\"old.example\",rpcPort:\"443\",rpcInterface:\"jsonrpc\",protocol:\"https\",httpMethod:\"POST\",rpcRequestHeaders:\"\",secret:\"LeakMe\",settingHistory:{}</body></html>";
+        let scrubbed = render_ariang_html(legacy, "https", "new.example.com", "443");
+        assert!(!scrubbed.contains("LeakMe"));
+        assert!(scrubbed.contains("rpcHost:\"new.example.com\""));
+        assert!(scrubbed.contains("secret:\"\""));
     }
 }

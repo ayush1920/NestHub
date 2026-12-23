@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
+    io::{AsyncBufReadExt, BufReader},
     process::Command,
     sync::Notify,
     task::JoinSet,
@@ -96,14 +96,51 @@ struct SegmentSpec {
     start_secs: f64,
 }
 
-pub fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
-    crc = !crc;
-    for &b in data {
-        crc ^= b as u32;
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+fn crc32_tables() -> &'static [[u32; 256]; 8] {
+    static TABLES: std::sync::OnceLock<[[u32; 256]; 8]> = std::sync::OnceLock::new();
+    TABLES.get_or_init(|| {
+        let mut t = [[0u32; 256]; 8];
+        for i in 0..256usize {
+            let mut c = i as u32;
+            for _ in 0..8 {
+                c = if (c & 1) != 0 {
+                    0xEDB8_8320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
+            }
+            t[0][i] = c;
         }
+        for i in 0..256usize {
+            let mut c = t[0][i];
+            for k in 1..8 {
+                c = (c >> 8) ^ t[0][(c & 0xFF) as usize];
+                t[k][i] = c;
+            }
+        }
+        t
+    })
+}
+
+/// Incremental IEEE 802.3 CRC32 using slicing-by-8 (zero extra dependencies).
+pub fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
+    let t = crc32_tables();
+    crc = !crc;
+    let mut chunks = data.chunks_exact(8);
+    for c in &mut chunks {
+        let d0 = u32::from_le_bytes([c[0], c[1], c[2], c[3]]) ^ crc;
+        let d1 = u32::from_le_bytes([c[4], c[5], c[6], c[7]]);
+        crc = t[7][(d0 & 0xFF) as usize]
+            ^ t[6][((d0 >> 8) & 0xFF) as usize]
+            ^ t[5][((d0 >> 16) & 0xFF) as usize]
+            ^ t[4][((d0 >> 24) & 0xFF) as usize]
+            ^ t[3][(d1 & 0xFF) as usize]
+            ^ t[2][((d1 >> 8) & 0xFF) as usize]
+            ^ t[1][((d1 >> 16) & 0xFF) as usize]
+            ^ t[0][((d1 >> 24) & 0xFF) as usize];
+    }
+    for &b in chunks.remainder() {
+        crc = (crc >> 8) ^ t[0][((crc ^ b as u32) & 0xFF) as usize];
     }
     !crc
 }
@@ -113,29 +150,31 @@ pub fn crc32_bytes(data: &[u8]) -> u32 {
 }
 
 pub async fn compute_file_hashes(path: &Path) -> Result<(u64, String, String), String> {
-    let mut file = tokio::fs::File::open(path)
-        .await
-        .map_err(|e| format!("open for verification: {e}"))?;
-    let mut buf = vec![0u8; 256 * 1024];
-    let mut crc: u32 = 0;
-    let mut sha = Sha256::new();
-    let mut total: u64 = 0;
-    loop {
-        let n = file
-            .read(&mut buf)
-            .await
-            .map_err(|e| format!("read for verification: {e}"))?;
-        if n == 0 {
-            break;
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let mut file =
+            std::fs::File::open(&path).map_err(|e| format!("open for verification: {e}"))?;
+        let mut buf = vec![0u8; 4 * 1024 * 1024];
+        let mut crc: u32 = 0;
+        let mut sha = Sha256::new();
+        let mut total: u64 = 0;
+        loop {
+            let n = file
+                .read(&mut buf)
+                .map_err(|e| format!("read for verification: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            let chunk = &buf[..n];
+            crc = crc32_update(crc, chunk);
+            sha.update(chunk);
+            total = total.saturating_add(n as u64);
         }
-        let chunk = &buf[..n];
-        crc = crc32_update(crc, chunk);
-        sha.update(chunk);
-        total = total.saturating_add(n as u64);
-    }
-    let crc_hex = format!("{crc:08x}");
-    let sha_hex = hex::encode(sha.finalize());
-    Ok((total, crc_hex, sha_hex))
+        Ok((total, format!("{crc:08x}"), hex::encode(sha.finalize())))
+    })
+    .await
+    .map_err(|e| format!("hash task join error: {e}"))?
 }
 
 pub async fn probe_media_streams(path: &Path) -> Result<(String, Option<f64>), String> {
@@ -2610,6 +2649,30 @@ mod tests {
     fn test_crc32_known_vector() {
         assert_eq!(crc32_bytes(b"123456789"), 0xCBF4_3926);
         assert_eq!(crc32_bytes(b""), 0x0000_0000);
+
+        // Cross-check slicing-by-8 (single-shot and arbitrary chunk splits) against bit-by-bit.
+        fn ref_crc32(data: &[u8]) -> u32 {
+            let mut crc: u32 = !0;
+            for &b in data {
+                crc ^= b as u32;
+                for _ in 0..8 {
+                    let mask = (crc & 1).wrapping_neg();
+                    crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+                }
+            }
+            !crc
+        }
+        let data: Vec<u8> = (0..1024usize).map(|i| ((i * 37) ^ (i >> 3)) as u8).collect();
+        for len in 0..=64 {
+            assert_eq!(crc32_bytes(&data[..len]), ref_crc32(&data[..len]));
+        }
+        let expected = ref_crc32(&data);
+        assert_eq!(crc32_bytes(&data), expected);
+        let mut inc = 0u32;
+        for chunk in data.chunks(13) {
+            inc = crc32_update(inc, chunk);
+        }
+        assert_eq!(inc, expected);
     }
 
     #[test]

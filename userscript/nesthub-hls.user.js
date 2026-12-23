@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NestHub HLS Grabber
 // @namespace    http://127.0.0.1:8090/
-// @version      0.3.0
+// @version      0.4.0
 // @description  Generic content-based HLS/Video detector (including disguised .txt/.woff2/PNG streams), Smart Health Filter, and anti-popup Play/Pause shield for your local NestHub instance.
 // @match        *://*/*
 // @grant        GM_getValue
@@ -188,6 +188,7 @@
     if (!raw || typeof raw !== "string") return "";
     const trimmed = raw.trim();
     if (!trimmed || trimmed.startsWith("blob:") || trimmed.startsWith("data:") || trimmed.startsWith("javascript:")) return "";
+    if (/^magnet:\?/i.test(trimmed)) return trimmed;
     try {
       const abs = new URL(trimmed, location.href).href;
       if (abs === location.href) return "";
@@ -256,6 +257,9 @@
 
   function classifyMediaUrl(absUrl) {
     if (!absUrl) return null;
+    if (/^magnet:\?/i.test(absUrl) || /\.(torrent|metalink|meta4)(\?|#|$)/i.test(absUrl)) {
+      return "torrent";
+    }
     if (/\.m3u8(\?|#|$)/i.test(absUrl) || /\/playlist\.m3u8/i.test(absUrl) || /format=m3u8/i.test(absUrl)) {
       return "hls";
     }
@@ -562,7 +566,7 @@
       const existing = detectedUrls.get(abs);
       if (!existing) {
         detectedUrls.set(abs, entry);
-        scheduleSmartInspect(entry);
+        if (kind !== "torrent") scheduleSmartInspect(entry);
         requestRenderUi();
       } else if (meta) {
         if (meta.contentLength > 0 && !existing.fileSize) existing.fileSize = meta.contentLength;
@@ -1489,6 +1493,12 @@
         const s = el.src || el.getAttribute("src");
         if (s) reportStream(s, "sourceTag");
       });
+      document.querySelectorAll('a[href^="magnet:"], a[href*=".torrent"], a[href*=".metalink"], a[href*=".meta4"]').forEach((a) => {
+        const href = a.getAttribute("href") || a.href;
+        if (href && classifyMediaUrl(resolveAbsUrl(href)) === "torrent") {
+          reportStream(href, "link", "torrent", { contentFormat: /^magnet:/i.test(href) ? "magnet" : "torrent" });
+        }
+      });
     } catch (_) {}
     try {
       performance.getEntriesByType("resource").forEach((entry) => {
@@ -1724,7 +1734,7 @@
           if (!existing) {
             e.title = resolveBestStreamTitle(e);
             detectedUrls.set(e.url, e);
-            scheduleSmartInspect(e);
+            if (e.kind !== "torrent") scheduleSmartInspect(e);
             requestRenderUi();
           } else {
             if (e.fileSize && !existing.fileSize) existing.fileSize = e.fileSize;
@@ -2417,6 +2427,7 @@
     const allCount = visibleBySmart.length;
     const hlsCount = visibleBySmart.filter((x) => x.kind === "hls").length;
     const mp4Count = visibleBySmart.filter((x) => x.kind === "mp4").length;
+    const torrentCount = visibleBySmart.filter((x) => x.kind === "torrent").length;
     const list = streamFilter === "all"
       ? visibleBySmart
       : visibleBySmart.filter((x) => x.kind === streamFilter);
@@ -2656,9 +2667,11 @@
       const summary = formatStreamSummary(item.url);
       const knownBytes = item.fileSize || meta.estimated_bytes;
       const sizePill = knownBytes ? `<span class="tag size">~${escHtml(formatBytesJs(knownBytes))}</span>` : "";
-      const extKind = item.kind === "hls"
-        ? (/\.m3u8(\?|#|$)/i.test(item.url) ? ".M3U8" : "HLS·CONTENT")
-        : (meta.content_format ? meta.content_format.toUpperCase() : "VIDEO");
+      const extKind = item.kind === "torrent"
+        ? (/^magnet:/i.test(item.url) ? "MAGNET" : "TORRENT")
+        : (item.kind === "hls"
+            ? (/\.m3u8(\?|#|$)/i.test(item.url) ? ".M3U8" : "HLS·CONTENT")
+            : (meta.content_format ? meta.content_format.toUpperCase() : "VIDEO"));
 
       let healthPill = "";
       if (meta.health_status === "healthy") {
@@ -2681,17 +2694,32 @@
         : (item.infoOk || meta.health_status === "healthy" ? "ok" : "");
 
       const cardTitle = resolveBestStreamTitle(item, selVariant?.url || item.url);
+      const controlsHtml = item.kind === "torrent"
+        ? `<div class="controls">
+             <button class="btn" type="button" data-aria2-send="${idx}" id="dl_btn_${idx}">${dlSvg}<span>Send to Aria2</span></button>
+             <a class="btn sec" href="${SERVER_ORIGIN}/ariang/" target="_blank" rel="noopener">${dashSvg}<span>Aria2 UI</span></a>
+           </div>`
+        : `<div class="controls">
+             <select id="conn_${idx}" aria-label="Download connections">
+               <option value="4" ${cVal === "4" ? "selected" : ""}>4x</option>
+               <option value="8" ${cVal === "8" ? "selected" : ""}>8x</option>
+               <option value="16" ${cVal === "16" ? "selected" : ""}>16x</option>
+               <option value="32" ${cVal === "32" ? "selected" : ""}>32x</option>
+             </select>
+             <button class="btn sec" type="button" data-inspect="${idx}">${layersSvg}<span>${inspectLabel}</span></button>
+             <button class="btn" type="button" data-dl="${idx}" id="dl_btn_${idx}">${dlSvg}<span>${escHtml(dlLabel)}</span></button>
+           </div>`;
       return `
       <div class="card${smart.filtered ? " is-filtered" : ""}">
         <div class="card-top">
           <div class="badges">
-            <span class="tag ${item.kind === "mp4" ? "mp4" : ""}">${escHtml(extKind)}</span>
+            <span class="tag ${item.kind === "mp4" || item.kind === "torrent" ? "mp4" : ""}">${escHtml(extKind)}</span>
             ${healthPill}
             ${sizePill}
             <span class="src-tag">${escHtml(summary.host)} · ${escHtml(item.source)}</span>
           </div>
           <div class="card-mini-actions">
-            <button class="mini-btn" type="button" data-rename="${idx}" title="Rename video file">Rename</button>
+            ${item.kind === "torrent" ? "" : `<button class="mini-btn" type="button" data-rename="${idx}" title="Rename video file">Rename</button>`}
             <button class="mini-btn" type="button" data-copy="${idx}" title="Copy full URL">Copy</button>
             <button class="mini-btn" type="button" data-dismiss="${idx}" title="Hide URL">&times;</button>
           </div>
@@ -2699,16 +2727,7 @@
         <div class="stream-title" title="${escHtml(cardTitle)}">${escHtml(cardTitle)}</div>
         <div class="stream-host">${escHtml(summary.leaf)}</div>
         <div class="stream-url">${escHtml(item.url)}</div>
-        <div class="controls">
-          <select id="conn_${idx}" aria-label="Download connections">
-            <option value="4" ${cVal === "4" ? "selected" : ""}>4x</option>
-            <option value="8" ${cVal === "8" ? "selected" : ""}>8x</option>
-            <option value="16" ${cVal === "16" ? "selected" : ""}>16x</option>
-            <option value="32" ${cVal === "32" ? "selected" : ""}>32x</option>
-          </select>
-          <button class="btn sec" type="button" data-inspect="${idx}">${layersSvg}<span>${inspectLabel}</span></button>
-          <button class="btn" type="button" data-dl="${idx}" id="dl_btn_${idx}">${dlSvg}<span>${escHtml(dlLabel)}</span></button>
-        </div>
+        ${controlsHtml}
         <div id="var_${idx}" class="vgrid">${varHtml}</div>
         <div id="sel_${idx}">${selInfoHtml}</div>
         <div id="msg_${idx}" class="msg ${statusCls}">${escHtml(statusText)}</div>
@@ -2782,6 +2801,7 @@
               <button class="ftab ${streamFilter === "all" ? "active" : ""}" data-filter="all" type="button">All (${allCount})</button>
               <button class="ftab ${streamFilter === "hls" ? "active" : ""}" data-filter="hls" type="button">HLS (${hlsCount})</button>
               <button class="ftab ${streamFilter === "mp4" ? "active" : ""}" data-filter="mp4" type="button">Video (${mp4Count})</button>
+              ${torrentCount > 0 ? `<button class="ftab ${streamFilter === "torrent" ? "active" : ""}" data-filter="torrent" type="button">BT (${torrentCount})</button>` : ""}
             </div>
             <div class="toggles">
               <button class="tbtn ${smartFilterEnabled ? "on-blue" : ""}" id="smartBtn" type="button" title="Filter broken & <2MB preview files by actual content">Smart ${smartFilterEnabled ? "ON" : "OFF"}</button>
@@ -3099,6 +3119,36 @@
       btn.onclick = () => {
         const idx = Number(btn.getAttribute("data-dl"));
         openNameDialog(list[idx], idx, false);
+      };
+    });
+
+    shadow.querySelectorAll("[data-aria2-send]").forEach((btn) => {
+      btn.onclick = async () => {
+        const idx = Number(btn.getAttribute("data-aria2-send"));
+        const item = list[idx];
+        const msg = shadow.getElementById(`msg_${idx}`);
+        if (!item) return;
+        btn.disabled = true;
+        item.infoErr = false;
+        item.infoOk = false;
+        item.infoMsg = "Sending to Aria2...";
+        if (msg) { msg.className = "msg"; msg.textContent = item.infoMsg; }
+        try {
+          const data = await apiCall("/api/aria2/add", "POST", {
+            urls: [item.url],
+            seed_time: 0,
+            headers: /^magnet:/i.test(item.url) ? null : buildUpstreamHeaders(item),
+          });
+          item.infoOk = true;
+          item.infoMsg = `Sent to Aria2 (${data.gid || "OK"})`;
+          if (msg) { msg.className = "msg ok"; msg.textContent = item.infoMsg; }
+        } catch (e) {
+          item.infoErr = true;
+          item.infoMsg = e.message === "NOT_LOGGED_IN" ? "Login expired — open Sign In" : `Error: ${e.message}`;
+          if (msg) { msg.className = "msg err"; msg.textContent = item.infoMsg; }
+        } finally {
+          btn.disabled = false;
+        }
       };
     });
 

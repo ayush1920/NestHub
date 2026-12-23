@@ -1,6 +1,6 @@
 # NestHub
 
-[![Release](https://img.shields.io/badge/release-v0.1.0-10A37F?style=flat-square)](https://github.com/ayush1920/NestHub/releases/tag/v0.1.0)
+[![Release](https://img.shields.io/badge/release-v0.2.0-10A37F?style=flat-square)](https://github.com/ayush1920/NestHub/releases/tag/v0.2.0)
 [![Rust](https://img.shields.io/badge/rust-2021%20edition-orange?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 [![Axum](https://img.shields.io/badge/axum-0.8-2E7D32?style=flat-square)](https://github.com/tokio-rs/axum)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
@@ -58,7 +58,31 @@ The compiled executable will be at:
 - **Linux / macOS:** `./target/release/nesthub`
 - **Windows:** `.\target\release\nesthub.exe`
 
-*(Low-memory VPS/VM builds: run `CARGO_BUILD_JOBS=1 cargo build --release`.)*
+### Cached & Optimized Builds (Windows & Linux)
+
+NestHub ships portable Cargo profiles (`Cargo.toml`), a safe `.cargo/config.toml` (bundled `rust-lld.exe` on Windows MSVC; Rust's default linker on Linux so fresh checkouts never break), and helper scripts that auto-enable optional build caches without touching `RUSTFLAGS`:
+
+```bash
+# Linux / macOS (auto-uses sccache and mold -run if installed)
+./scripts/build.sh --release
+./scripts/build.sh --release --small    # smallest binary (opt-level="z", cgu=1)
+./scripts/build.sh --release --low-mem  # 1-job build for low-RAM VPS hosts
+./scripts/build.sh --test
+```
+
+```powershell
+# Windows (auto-uses sccache if installed)
+.\scripts\build.ps1 -Release
+.\scripts\build.ps1 -Release -Small
+.\scripts\build.ps1 -Release -LowMem
+.\scripts\build.ps1 -Test
+```
+
+- **Dev profile tuning:** Dependencies compile once with `opt-level = 2` and `debug = false`, while your crate uses `debug = "line-tables-only"` — keeping backtraces intact while shrinking `target/debug` and cutting link time on both Windows and Linux.
+- **Release profiles:** `--release` uses `opt-level = 2`, `lto = "thin"`, `codegen-units = 4`, `panic = "abort"`, and `strip = true` for fast builds and runtime throughput. Use `--profile release-small` (or `--small` / `-Small`) for minimum binary size (`opt-level = "z"`, `codegen-units = 1`).
+- **Compiler cache:** Install [`sccache`](https://github.com/mozilla/sccache) to share compiled dependencies across clean builds and extension crates. The scripts auto-detect it (or set `RUSTC_WRAPPER=sccache`).
+- **Low-memory VPS builds:** `CARGO_BUILD_JOBS=1 cargo build --release` (or `--low-mem` / `-LowMem`).
+- **Optional CPU tuning:** Pass `--native-cpu` / `-NativeCpu` only when running on the same CPU you build on (non-portable binary).
 
 Run the unit test suite:
 

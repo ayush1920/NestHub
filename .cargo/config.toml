@@ -1,0 +1,20 @@
+# Portable Cargo configuration for Windows and Linux.
+# Optional tools (sccache, mold) are auto-detected by scripts/build.ps1 and
+# scripts/build.sh rather than hardcoded here, so plain `cargo build` always
+# works on fresh Windows and Linux checkouts.
+#
+# Tips:
+# - Local cache: install `sccache` and set `RUSTC_WRAPPER=sccache` (or run
+#   scripts/build.ps1 / scripts/build.sh, which enable it automatically).
+# - Low-RAM VPS builds: `CARGO_BUILD_JOBS=1 cargo build --release` (or pass
+#   `--low-mem` / `-LowMem` to the build script).
+# - Linux x86_64 on Rust 1.90+ uses `rust-lld` by default; `scripts/build.sh`
+#   also wraps builds with `mold -run` when `mold` is installed without
+#   changing RUSTFLAGS or invalidating sccache entries.
+
+[target.x86_64-pc-windows-msvc]
+# Bundled in the Rust MSVC sysroot; links significantly faster than link.exe.
+linker = "rust-lld.exe"
+
+[target.aarch64-pc-windows-msvc]
+linker = "rust-lld.exe"
