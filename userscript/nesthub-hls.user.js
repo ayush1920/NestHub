@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         NestHub HLS Grabber
+// @name         NestHub Unified Grabber
 // @namespace    http://127.0.0.1:8090/
-// @version      0.4.0
-// @description  Generic content-based HLS/Video detector (including disguised .txt/.woff2/PNG streams), Smart Health Filter, and anti-popup Play/Pause shield for your local NestHub instance.
+// @version      0.5.0
+// @description  Unified HLS/MP4/Abyss/BitTorrent grabber with content sniffing, Smart Health Filter, popup shield, and fixed top-right UI for NestHub.
 // @match        *://*/*
 // @grant        GM_getValue
 // @grant        GM.xmlHttpRequest
@@ -20,3179 +20,1583 @@
 
   const DEFAULT_SERVER_ORIGIN = "http://127.0.0.1:8090";
   const hasSyncGm = typeof GM_getValue === "function";
-  const SERVER_ORIGIN = String(
-    (hasSyncGm
-      ? GM_getValue("nesthub_server_origin", DEFAULT_SERVER_ORIGIN)
-      : await GM.getValue("nesthub_server_origin", DEFAULT_SERVER_ORIGIN)) || DEFAULT_SERVER_ORIGIN
-  ).replace(/\/+$/, "");
   const TOKEN_KEY = "nesthub_auth_token";
   const SHIELD_KEY = "nesthub_popup_shield";
   const SMART_KEY = "nesthub_smart_filter";
-  const MSG_FOUND = "__nesthub_hls_frame_found__";
-  const MSG_MANIFEST = "__nesthub_hls_frame_manifest__";
-  const MSG_TOUCH = "__nesthub_hls_touchend__";
-  const MSG_FETCH_REQ = "__nesthub_hls_fetch_req__";
-  const MSG_FETCH_RES = "__nesthub_hls_fetch_res__";
-  const MSG_POPUP = "__nesthub_hls_popup_blocked__";
-  const MSG_SHIELD = "__nesthub_hls_shield_toggle__";
+  const MSG = {
+    FOUND: "__nh_found__",
+    MANIFEST: "__nh_manifest__",
+    TOUCH: "__nh_touch__",
+    FETCH_REQ: "__nh_fetch_req__",
+    FETCH_RES: "__nh_fetch_res__",
+    POPUP: "__nh_popup__",
+    SHIELD: "__nh_shield__",
+  };
   const FRAME_ID = Math.random().toString(36).slice(2) + Date.now().toString(36);
-  const parsedServer = (() => {
-    try { return new URL(SERVER_ORIGIN); } catch { return new URL(DEFAULT_SERVER_ORIGIN); }
-  })();
-  const isLocalServerHost =
-    ["127.0.0.1", "localhost"].includes(location.hostname) &&
-    (location.port || (location.protocol === "https:" ? "443" : "80")) ===
-      (parsedServer.port || (parsedServer.protocol === "https:" ? "443" : "80"));
-  const isDashboardHost = location.origin === SERVER_ORIGIN || isLocalServerHost;
   const isTopFrame = window.top === window.self;
 
-  function gmRequest(opts) {
-    return new Promise((resolve, reject) => {
-      GM.xmlHttpRequest({
-        ...opts,
-        onload: (res) => resolve(res),
-        onerror: (err) => reject(err),
-        ontimeout: () => reject(new Error("Request timed out")),
-      });
-    });
+  // --- Safe GM storage & HTTP helpers ---
+  function syncGet(k, d) {
+    try { const v = hasSyncGm ? GM_getValue(k, d) : d; return v === undefined ? d : v; } catch (_) { return d; }
   }
-
-  function escHtml(s) {
-    return String(s ?? "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
-  }
-
-  function deriveOrigin(rawUrl) {
+  async function gmGet(k, d) {
     try {
-      const u = new URL(rawUrl);
-      if (u.protocol === "http:" || u.protocol === "https:") return u.origin;
+      if (typeof GM !== "undefined" && typeof GM.getValue === "function") {
+        const v = await GM.getValue(k, d);
+        return v === undefined ? d : v;
+      }
     } catch (_) {}
-    return "";
+    return syncGet(k, d);
+  }
+  async function gmSet(k, v) { try { await GM.setValue(k, v); } catch (_) {} }
+  async function gmDel(k) { try { await GM.deleteValue(k); } catch (_) {} }
+  function gmReq(opts) {
+    return new Promise((res, rej) =>
+      GM.xmlHttpRequest({ ...opts, onload: res, onerror: rej, ontimeout: () => rej(new Error("Request timed out")) })
+    );
+  }
+  async function fetchTimeout(url, opts = {}, ms = 8000) {
+    const ctl = typeof AbortController === "function" ? new AbortController() : null;
+    const t = ctl ? setTimeout(() => ctl.abort(), ms) : 0;
+    try { return await fetch(url, ctl ? { ...opts, signal: ctl.signal } : opts); }
+    finally { if (t) clearTimeout(t); }
   }
 
-  // 1. Auth token bridge on the NestHub dashboard origin
+  const SERVER_ORIGIN = String((hasSyncGm ? syncGet("nesthub_server_origin", DEFAULT_SERVER_ORIGIN) : await gmGet("nesthub_server_origin", DEFAULT_SERVER_ORIGIN)) || DEFAULT_SERVER_ORIGIN).replace(/\/+$/, "");
+  const parsedServer = (() => { try { return new URL(SERVER_ORIGIN); } catch { return new URL(DEFAULT_SERVER_ORIGIN); } })();
+  const srvPort = parsedServer.port || (parsedServer.protocol === "https:" ? "443" : "80");
+  const curPort = location.port || (location.protocol === "https:" ? "443" : "80");
+  const isDashboardHost = location.origin === SERVER_ORIGIN || (["127.0.0.1", "localhost"].includes(location.hostname) && curPort === srvPort);
+
+  // --- 1. Auth token bridge on NestHub dashboard origin ---
   if (isDashboardHost) {
-    window.addEventListener("hls-auth-token", async (ev) => {
-      if (ev.detail) await GM.setValue(TOKEN_KEY, String(ev.detail));
-    });
-    window.addEventListener("hls-auth-logout", async () => {
-      await GM.deleteValue(TOKEN_KEY);
-    });
-
-    async function syncTokenFromSession() {
+    window.addEventListener("hls-auth-token", (ev) => { if (ev.detail) gmSet(TOKEN_KEY, String(ev.detail)); });
+    window.addEventListener("hls-auth-logout", () => gmDel(TOKEN_KEY));
+    const syncToken = async () => {
       try {
-        const res = await fetch("/api/auth/token", { credentials: "same-origin" });
-        if (res.ok) {
-          const data = await res.json();
-          if (data && data.token) {
-            await GM.setValue(TOKEN_KEY, data.token);
-            return;
-          }
-        }
-        if (res.status === 401) {
-          await GM.deleteValue(TOKEN_KEY);
-        }
+        const r = await fetch("/api/auth/token", { credentials: "same-origin" });
+        if (r.ok) { const d = await r.json(); if (d?.token) await gmSet(TOKEN_KEY, d.token); }
+        else if (r.status === 401) await gmDel(TOKEN_KEY);
       } catch (_) {}
-    }
-
-    if (document.readyState === "loading") {
-      document.addEventListener("DOMContentLoaded", syncTokenFromSession, { once: true });
-    } else {
-      syncTokenFromSession();
-    }
+    };
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", syncToken, { once: true });
+    else syncToken();
     return;
   }
 
-  // 2. Auth gate + persisted shield/filter preferences (sync read when GM_getValue is available so @run-at document-start wins the race)
-  let authToken = hasSyncGm ? String(GM_getValue(TOKEN_KEY, "") || "") : "";
-  let shieldEnabled = hasSyncGm ? GM_getValue(SHIELD_KEY, true) !== false : true;
-  let smartFilterEnabled = hasSyncGm ? GM_getValue(SMART_KEY, true) !== false : true;
+  // --- 2. State & pure utilities ---
+  let authToken = hasSyncGm ? String(syncGet(TOKEN_KEY, "") || "") : "";
+  let shieldEnabled = hasSyncGm ? syncGet(SHIELD_KEY, true) !== false : true;
+  let smartFilterEnabled = hasSyncGm ? syncGet(SMART_KEY, true) !== false : true;
+  let detectorStarted = false, adBlockedCount = 0, popupsBlockedCount = 0;
+  let showFilteredItems = false, nameDialogState = null, candidateScanRunning = false;
+  let inspectWorkers = 0, panelOpen = false, streamFilter = "all";
+  let burstTimer = null, burstStopTimer = null;
+  let hostEl = null, shadow = null, rootEl = null, styleObs = null, mountObs = null, observedTarget = null, mutGuard = false, guardsBound = false;
+  let renderQueued = false;
 
-  let detectorStarted = false;
-  const detectedUrls = new Map();
-  const localDetectedHere = new Set();
+  const detected = new Map();
+  const localSeen = new Set();
   const manifestCache = new Map();
-  const probedCandidateUrls = new Set();
-  const pendingFetchCallbacks = new Map();
+  const probedUrls = new Set();
+  const pendingFetches = new Map();
   const autoInspectDone = new Set();
   const inspectQueue = [];
-  let inspectWorkers = 0;
-  let adBlockedCount = 0;
-  let popupsBlockedCount = 0;
-  let showFilteredItems = false;
-  let nameDialogState = null;
-  let uiDirtyDuringDialog = false;
 
-  function formatBytesJs(n) {
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const originOf = (u) => { try { const p = new URL(u); return /^https?:$/.test(p.protocol) ? p.origin : ""; } catch { return ""; } };
+  const fmtBytes = (n) => {
     if (!Number.isFinite(n) || n <= 0) return "";
-    const units = ["B", "KB", "MB", "GB", "TB"];
-    let i = 0;
-    let v = n;
-    while (v >= 1024 && i < units.length - 1) {
-      v /= 1024;
-      i++;
-    }
-    return `${v >= 100 || i === 0 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
-  }
-
-  function formatDurJs(secs) {
+    const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0, v = n;
+    while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+    return `${v >= 100 || i === 0 ? v.toFixed(0) : v.toFixed(1)} ${u[i]}`;
+  };
+  const fmtDur = (secs) => {
     if (!Number.isFinite(secs) || secs <= 0) return "";
-    const s = Math.round(secs);
-    const h = Math.floor(s / 3600);
-    const m = Math.floor((s % 3600) / 60);
-    const rem = s % 60;
-    if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
-    return `${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
-  }
-
-  function isLikelyAdUrl(absUrl) {
-    try {
-      const u = new URL(absUrl);
-      const host = u.hostname.toLowerCase();
-      const pathAndQuery = (u.pathname + u.search).toLowerCase();
-      const adHosts = [
-        "doubleclick.net", "googlesyndication.com", "googleadservices.com",
-        "imasdk.googleapis.com", "adnxs.com", "rubiconproject.com",
-        "pubmatic.com", "openx.net", "taboola.com", "outbrain.com",
-        "criteo.com", "exoclick.com", "realsrv.com", "tsyndicate.com",
-        "trafficjunky.", "juicyads.com", "popads.net", "propellerads.",
-        "adsterra.", "springserve.com", "spotxchange.com", "innovid.com",
-        "connatix.com", "teads.tv", "adform.net", "moatads.com"
-      ];
-      if (adHosts.some((h) => host === h || host.endsWith("." + h) || host.includes(h))) {
-        return true;
-      }
-      if (/\/(vast|vpaid|preroll|midroll|postroll|adserver|ad_break|pixel)(\/|\.|_|\?|$)/i.test(pathAndQuery)) {
-        return true;
-      }
-      return false;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  function isLikelySegmentNoiseUrl(absUrl) {
-    try {
-      const p = new URL(absUrl).pathname.toLowerCase();
-      if (/\.(ts|m4s|aac|vtt|srt|css|woff2?|ttf|otf|svg|ico)(\?|#|$)/i.test(p)) return true;
-      if (/\/(seg|chunk|frag|segment)[-_]?\d+/i.test(p)) return true;
-    } catch (_) {}
-    return false;
-  }
-
-  function resolveAbsUrl(raw) {
+    const s = Math.round(secs), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+    return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}` : `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+  };
+  const parseHdrSize = (hdrs) => {
+    const cr = String(hdrs || "").match(/content-range:\s*bytes\s+\d+-\d+\/(\d+)/i);
+    if (cr) return Number(cr[1]) || 0;
+    const cl = String(hdrs || "").match(/content-length:\s*(\d+)/i);
+    return cl ? Number(cl[1]) || 0 : 0;
+  };
+  const resolveAbs = (raw) => {
     if (!raw || typeof raw !== "string") return "";
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed.startsWith("blob:") || trimmed.startsWith("data:") || trimmed.startsWith("javascript:")) return "";
-    if (/^magnet:\?/i.test(trimmed)) return trimmed;
+    const t = raw.trim();
+    if (!t || /^(blob|data|javascript):/i.test(t)) return "";
+    if (/^magnet:\?/i.test(t)) return t;
     try {
-      const abs = new URL(trimmed, location.href).href;
-      if (abs === location.href) return "";
-      if (!abs.startsWith("http://") && !abs.startsWith("https://")) return "";
-      return abs;
-    } catch (_) {
-      return "";
-    }
-  }
+      const abs = new URL(t, location.href).href;
+      return abs !== location.href && /^https?:\/\//i.test(abs) ? abs : "";
+    } catch { return ""; }
+  };
 
-  function sniffBytesContent(bytes, contentType = "") {
+  const AD_HOSTS = [
+    "doubleclick.net", "googlesyndication.com", "googleadservices.com", "imasdk.googleapis.com",
+    "adnxs.com", "rubiconproject.com", "pubmatic.com", "openx.net", "taboola.com", "outbrain.com",
+    "criteo.com", "exoclick.com", "realsrv.com", "tsyndicate.com", "trafficjunky.", "juicyads.com",
+    "popads.net", "propellerads.", "adsterra.", "springserve.com", "spotxchange.com", "innovid.com",
+    "connatix.com", "teads.tv", "adform.net", "moatads.com",
+  ];
+  const isAdUrl = (abs) => {
+    try {
+      const u = new URL(abs), h = u.hostname.toLowerCase();
+      return AD_HOSTS.some((a) => h === a || h.endsWith("." + a) || h.includes(a)) ||
+        /\/(vast|vpaid|preroll|midroll|postroll|adserver|ad_break|pixel)(\/|\.|_|\?|$)/i.test(u.pathname + u.search);
+    } catch { return false; }
+  };
+  const isSegNoise = (abs) => {
+    try {
+      const p = new URL(abs).pathname.toLowerCase();
+      return /\.(ts|m4s|aac|vtt|srt|css|woff2?|ttf|otf|svg|ico)(\?|#|$)|\/(seg|chunk|frag|segment)[-_]?\d+/i.test(p);
+    } catch { return false; }
+  };
+  const isVirtualAbyss = (abs) => /^https?:\/\/storage\.googleapis\.com\/mediastorage\//i.test(abs || "") || /#mp4\/(r2|chunk)\//i.test(abs || "");
+  const extractAbyssSlug = (raw) => {
+    if (!raw || typeof raw !== "string") return "";
+    try {
+      const u = new URL(raw, location.href), h = u.hostname.toLowerCase();
+      const isAbyss = /^(www\.)?(abyssplayer\.com|mobomark2021\.com|abyss\.to|abysscdn\.com|playhydrax\.com|zplayer\.io)$/.test(h) || h.endsWith(".abyss.to") || h.endsWith(".abyssplayer.com");
+      const isWrap = u.pathname.includes("/video-player/player.html");
+      const isShort = h === "short.ink";
+      if (!isAbyss && !isWrap && !isShort) return "";
+      for (const k of ["v", "id", "slug"]) {
+        const v = (u.searchParams.get(k) || "").trim();
+        if (/^[A-Za-z0-9_-]{4,48}$/.test(v)) return v;
+      }
+      if (isShort) {
+        const last = u.pathname.split("/").filter(Boolean).pop() || "";
+        if (/^[A-Za-z0-9_-]{4,48}$/.test(last) && !/^(embed|player|assets|static)$/i.test(last)) return last;
+      }
+    } catch (_) {}
+    return "";
+  };
+  const classifyUrl = (abs) => {
+    if (!abs || isVirtualAbyss(abs)) return null;
+    if (extractAbyssSlug(abs)) return "abyss";
+    if (/^magnet:\?/i.test(abs) || /\.(torrent|metalink|meta4)(\?|#|$)/i.test(abs)) return "torrent";
+    if (/\.m3u8(\?|#|$)|\/playlist\.m3u8|format=m3u8/i.test(abs)) return "hls";
+    if (/\.(mp4|webm|mov|m4v)(\?|#|$)/i.test(abs)) return "mp4";
+    return null;
+  };
+
+  // --- Shared helpers (also serialized once into page MAIN world) ---
+  function sniffBytes(bytes, contentType = "") {
     const ct = String(contentType || "").toLowerCase();
     if (bytes && bytes.length) {
-      // Skip leading ASCII whitespace for text detection
-      let start = 0;
-      while (start < bytes.length && start < 64 && bytes[start] <= 32) start++;
-      if (
-        bytes.length - start >= 7 &&
-        bytes[start] === 0x23 && bytes[start + 1] === 0x45 && bytes[start + 2] === 0x58 &&
-        bytes[start + 3] === 0x54 && bytes[start + 4] === 0x4d && bytes[start + 5] === 0x33 &&
-        bytes[start + 6] === 0x55
-      ) {
+      let s = 0;
+      while (s < bytes.length && s < 64 && bytes[s] <= 32) s++;
+      if (bytes.length - s >= 7 && bytes[s] === 0x23 && bytes[s + 1] === 0x45 && bytes[s + 2] === 0x58 && bytes[s + 3] === 0x54 && bytes[s + 4] === 0x4d && bytes[s + 5] === 0x33 && bytes[s + 6] === 0x55) {
         return { kind: "hls", format: "hls" };
       }
-
-      // Check pure image / HTML / JSON rejection
-      const isPng = bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
-      const isGif = bytes.length >= 4 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38;
-      const isJpg = bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
-      if (isPng || isGif || isJpg) {
+      const isImg = (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) ||
+        (bytes.length >= 4 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) ||
+        (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff);
+      if (isImg) {
         const lim = Math.min(bytes.length - 189, 2048);
-        for (let off = 0; off < lim; off++) {
-          if (bytes[off] === 0x47 && bytes[off + 188] === 0x47) {
-            return { kind: "ts-image", format: "mpegts-in-image" };
-          }
-        }
+        for (let i = 0; i < lim; i++) if (bytes[i] === 0x47 && bytes[i + 188] === 0x47) return { kind: "ts-image", format: "mpegts-in-image" };
         return { kind: "image", format: "image" };
       }
-
-      if (bytes.length >= 8 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
-        return { kind: "mp4", format: "mp4" };
+      if (bytes.length >= 8) {
+        const box = String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7]);
+        if (box === "ftyp") return { kind: "mp4", format: "mp4" };
+        if (box === "styp" || box === "moof" || box === "sidx") return { kind: "fmp4", format: "fmp4" };
       }
-      if (bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
-        return { kind: "mp4", format: "webm" };
-      }
-      if (bytes.length >= 4 && bytes[0] === 0x46 && bytes[1] === 0x4c && bytes[2] === 0x56 && bytes[3] === 0x01) {
-        return { kind: "mp4", format: "flv" };
-      }
-      if (bytes.length >= 189 && bytes[0] === 0x47 && bytes[188] === 0x47) {
-        return { kind: "ts", format: "mpegts" };
-      }
-      const headTxt = new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(start, Math.min(bytes.length, start + 32))).toLowerCase();
-      if (headTxt.startsWith("<!doctype html") || headTxt.startsWith("<html") || headTxt.startsWith("<head")) {
-        return { kind: "html", format: "html" };
-      }
-      if ((headTxt.startsWith("{") || headTxt.startsWith("[")) && (headTxt.includes("error") || headTxt.includes("code"))) {
-        return { kind: "json", format: "json" };
-      }
+      if (bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return { kind: "mp4", format: "webm" };
+      if (bytes.length >= 4 && bytes[0] === 0x46 && bytes[1] === 0x4c && bytes[2] === 0x56 && bytes[3] === 0x01) return { kind: "mp4", format: "flv" };
+      if (bytes.length >= 189 && bytes[0] === 0x47 && bytes[188] === 0x47) return { kind: "ts", format: "mpegts" };
+      const head = new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(s, Math.min(bytes.length, s + 32))).toLowerCase();
+      if (head.startsWith("<!doctype html") || head.startsWith("<html") || head.startsWith("<head")) return { kind: "html", format: "html" };
+      if ((head.startsWith("{") || head.startsWith("[")) && (head.includes("error") || head.includes("code"))) return { kind: "json", format: "json" };
     }
-    if (/mpegurl|x-mpegurl/i.test(ct)) return { kind: "hls", format: "hls" };
-    if (/^video\/mp4/i.test(ct)) return { kind: "mp4", format: "mp4" };
-    if (/^video\/webm/i.test(ct)) return { kind: "mp4", format: "webm" };
+    if (/mpegurl/i.test(ct)) return { kind: "hls", format: "hls" };
+    if (/^video\/(mp4|webm|quicktime|x-m4v)/i.test(ct)) return { kind: "mp4", format: ct.split("/")[1].split(";")[0] };
     if (/^video\//i.test(ct)) return { kind: "mp4", format: "video" };
     return null;
   }
 
-  function classifyMediaUrl(absUrl) {
-    if (!absUrl) return null;
-    if (/^magnet:\?/i.test(absUrl) || /\.(torrent|metalink|meta4)(\?|#|$)/i.test(absUrl)) {
-      return "torrent";
+  function isHijackOverlay(el) {
+    if (!el || el.nodeType !== 1 || el.id === "ayush-hls-host" || el.closest?.("#ayush-hls-host")) return false;
+    const tag = el.tagName;
+    if (!tag || /^(HTML|BODY|VIDEO|AUDIO|IFRAME|INPUT|SELECT|TEXTAREA|OPTION|BUTTON|PATH|SVG|CANVAS|IMG)$/i.test(tag)) return false;
+    const cls = typeof el.className === "string" ? el.className : "";
+    if (/contract-trigger|expand-trigger|resize-sensor|jw-icon|jw-slider|jw-knob|jw-progress|jw-menu|jw-controlbar|vjs-control|plyr__control/i.test(cls)) return false;
+    if (el.closest?.("button,[role='button'],[role='slider'],.jw-controlbar,.vjs-control-bar,.plyr__controls")) return false;
+    const cs = getComputedStyle(el);
+    if (cs.pointerEvents === "none" || cs.display === "none" || cs.visibility === "hidden") return false;
+    if (cs.position !== "fixed" && cs.position !== "absolute") return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 160 || r.height < 100) return false;
+    const coversVp = r.width >= (window.innerWidth || 1000) * 0.45 && r.height >= (window.innerHeight || 700) * 0.45;
+    let coversMedia = false;
+    if (!coversVp) {
+      for (const pl of document.querySelectorAll("video,iframe,.jwplayer,.video-js,.plyr,[id*='player']")) {
+        const pr = pl.getBoundingClientRect();
+        if (pr.width < 120 || pr.height < 80) continue;
+        const ix = Math.max(0, Math.min(r.right, pr.right) - Math.max(r.left, pr.left));
+        const iy = Math.max(0, Math.min(r.bottom, pr.bottom) - Math.max(r.top, pr.top));
+        if (ix * iy >= pr.width * pr.height * 0.45) { coversMedia = true; break; }
+      }
     }
-    if (/\.m3u8(\?|#|$)/i.test(absUrl) || /\/playlist\.m3u8/i.test(absUrl) || /format=m3u8/i.test(absUrl)) {
-      return "hls";
-    }
-    if (/\.(mp4|webm|mov|m4v)(\?|#|$)/i.test(absUrl)) {
-      return "mp4";
-    }
-    return null;
+    if (!coversVp && !coversMedia) return false;
+    if (el.querySelector?.("video,audio,iframe,img,svg,canvas,input,select,button,[role='button'],[role='slider']")) return false;
+    if ((cs.backgroundImage || "none") !== "none") return false;
+    const txtLen = (el.innerText || "").trim().length;
+    const zi = parseInt(cs.zIndex || "0", 10) || 0;
+    const op = parseFloat(cs.opacity || "1");
+    if (op === 0 && zi < 50) return false;
+    const bg = cs.backgroundColor || "";
+    const am = bg.match(/^rgba\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*,\s*([\d.]+)\s*\)$/i);
+    const transBg = !bg || bg === "transparent" || bg === "rgba(0, 0, 0, 0)" || (am ? parseFloat(am[1]) <= 0.15 : false);
+    if (tag === "A" && txtLen <= 4) return true;
+    if (txtLen > 2) return false;
+    if (!((op > 0 && op <= 0.65) || transBg || cs.cursor === "pointer")) return false;
+    const pZi = el.parentElement ? (parseInt(getComputedStyle(el.parentElement).zIndex || "0", 10) || 0) : 0;
+    return zi >= 50 || pZi >= 50 || (op > 0 && op <= 0.65) || (cs.cursor === "pointer" && transBg) || (el.parentElement === document.body && transBg);
   }
 
-  function cleanTitleCandidate(raw, pageHost = "") {
-    let s = String(raw ?? "")
-      .replace(/[\r\n\t\0]+/g, " ")
-      .replace(/\s+/g, " ")
-      .trim()
-      .replace(/^[|\-:._\s]+|[|\-:._\s]+$/g, "")
-      .trim();
-    if (!s) return "";
-    if (pageHost) {
-      const bareHost = pageHost.replace(/^www\./i, "").toLowerCase();
-      const rootLabel = bareHost.split(".")[0];
-      const parts = s.split(/\s+(?:\||-|–|—|·|::)\s+/);
-      if (parts.length > 1) {
-        const tail = parts[parts.length - 1].trim().toLowerCase();
-        if (tail === bareHost || tail === rootLabel || /^(watch online|full video|hd video)$/i.test(tail)) {
-          parts.pop();
-          s = parts.join(" - ").trim();
-        }
+  async function readStreamBytes(reader, minBytes, maxBytes) {
+    const chunks = [];
+    let total = 0, done = false;
+    while (total < minBytes) {
+      const nxt = await reader.read();
+      if (nxt.value?.length) { chunks.push(nxt.value); total += nxt.value.length; }
+      if (nxt.done) { done = true; break; }
+    }
+    const merged = new Uint8Array(Math.min(total, maxBytes));
+    let off = 0;
+    for (const c of chunks) {
+      const take = Math.min(c.length, merged.length - off);
+      if (take > 0) { merged.set(c.subarray(0, take), off); off += take; }
+    }
+    return { bytes: merged, done };
+  }
+
+  async function readFullFromReader(reader, initialBytes, maxBytes = 1500000) {
+    const chunks = [initialBytes];
+    let total = initialBytes.length;
+    while (total < maxBytes) {
+      const nxt = await reader.read();
+      if (nxt.value?.length) { chunks.push(nxt.value); total += nxt.value.length; }
+      if (nxt.done) break;
+    }
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (const c of chunks) { out.set(c, off); off += c.length; }
+    return new TextDecoder("utf-8", { fatal: false }).decode(out);
+  }
+
+  // --- Title extraction ---
+  const stripMediaExt = (s) => String(s ?? "").trim().replace(/\.(m3u8|m3u|mp4|m4v|mkv|webm|mov|ts|mpd|woff2|png|txt)$/i, "");
+  function cleanTitle(raw, pageHost = "") {
+    let s = String(raw ?? "").replace(/[\r\n\t\0]+/g, " ").replace(/\s+/g, " ").trim().replace(/^[|\-:._\s]+|[|\-:._\s]+$/g, "").trim();
+    if (!s || !pageHost) return s;
+    const bare = pageHost.replace(/^www\./i, "").toLowerCase(), root = bare.split(".")[0];
+    const parts = s.split(/\s+(?:\||-|–|—|·|::)\s+/);
+    if (parts.length > 1) {
+      const tail = parts[parts.length - 1].trim().toLowerCase();
+      if (tail === bare || tail === root || /^(watch online|full video|hd video)$/i.test(tail)) {
+        parts.pop();
+        s = parts.join(" - ").trim();
       }
     }
     return s;
   }
-
-  function stripKnownMediaExtJs(raw) {
-    return String(raw ?? "").trim().replace(/\.(m3u8|m3u|mp4|m4v|mkv|webm|mov|ts|mpd|woff2|png|txt)$/i, "");
-  }
-
+  const GENERIC_WORDS = new Set(["embed", "player", "video", "stream", "watch", "iframe", "frame", "index", "master", "playlist", "chunklist", "media", "clip", "untitled", "default", "about:blank", "loading", "redirect", "home", "main", "error", "403", "404", "just a moment", "attention required", "checking your browser", "jw player", "plyr", "video player", "embed video", "hls", "hls2", "hls3", "v", "e", "index-v1-a1", "index-v1", "index-a1"]);
   function isGenericTitle(raw, pageHost = "") {
-    const cleaned = cleanTitleCandidate(raw, pageHost);
-    const norm = stripKnownMediaExtJs(cleaned)
-      .replace(/^[|\-:._\s]+|[|\-:._\s]+$/g, "")
-      .toLowerCase();
-    if (!norm || norm.length < 2) return true;
-    const genericWords = new Set([
-      "embed", "player", "video", "stream", "watch", "iframe", "frame", "index",
-      "master", "playlist", "chunklist", "media", "clip", "untitled", "default",
-      "about:blank", "loading", "redirect", "home", "main", "error", "403", "404",
-      "just a moment", "attention required", "checking your browser", "jw player",
-      "plyr", "video player", "embed video", "hls", "hls2", "hls3", "v", "e",
-      "index-v1-a1", "index-v1", "index-a1"
-    ]);
-    if (genericWords.has(norm)) return true;
-    if (/^(index-v|chunklist|seg_|segment|embed\s*\d*$)/i.test(norm)) return true;
-    if (/^[\d_-]+$/.test(norm)) return true;
+    const norm = stripMediaExt(cleanTitle(raw, pageHost)).replace(/^[|\-:._\s]+|[|\-:._\s]+$/g, "").toLowerCase();
+    if (!norm || norm.length < 2 || GENERIC_WORDS.has(norm) || /^(index-v|chunklist|seg_|segment|embed\s*\d*$)/i.test(norm) || /^[\d_-]+$/.test(norm)) return true;
     if (pageHost) {
-      const bareHost = pageHost.replace(/^www\./i, "").toLowerCase();
-      if (norm === bareHost || norm === bareHost.split(".")[0]) return true;
+      const bare = pageHost.replace(/^www\./i, "").toLowerCase();
+      if (norm === bare || norm === bare.split(".")[0]) return true;
     }
     const stem = norm.replace(/_[nhlx]$/i, "");
-    if (!/[\s.\-]/.test(stem) && stem.length >= 9 && /^[a-z0-9]+$/i.test(stem)) {
-      if (/^[0-9a-f]+$/i.test(stem) || (/[a-z]/i.test(stem) && /\d/.test(stem))) {
-        return true;
-      }
-    }
-    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(norm)) {
-      return true;
-    }
-    return false;
+    if (!/[\s.\-]/.test(stem) && stem.length >= 9 && /^[a-z0-9]+$/i.test(stem) && (/^[0-9a-f]+$/i.test(stem) || (/[a-z]/i.test(stem) && /\d/.test(stem)))) return true;
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(norm);
   }
-
-  function deriveTitleFromUrl(rawUrl, isMediaUrl = false) {
+  function titleFromUrl(rawUrl, isMedia = false) {
     try {
       const u = new URL(rawUrl);
       for (const k of ["filename", "file", "title", "name", "dn"]) {
-        const val = u.searchParams.get(k);
-        if (val) {
-          const rawStem = stripKnownMediaExtJs(val);
-          if (!isGenericTitle(rawStem, u.hostname)) {
-            const cand = cleanTitleCandidate(rawStem.replace(/_/g, " "), u.hostname);
-            if (!isGenericTitle(cand, u.hostname)) return cand;
-          }
+        const v = u.searchParams.get(k);
+        if (v) {
+          const c = cleanTitle(stripMediaExt(v).replace(/_/g, " "), u.hostname);
+          if (!isGenericTitle(c, u.hostname)) return c;
         }
       }
       const segs = u.pathname.split("/").filter(Boolean);
       for (let i = segs.length - 1; i >= 0; i--) {
-        let seg = segs[i];
-        try { seg = decodeURIComponent(seg); } catch (_) {}
-        const stripped = isMediaUrl
-          ? stripKnownMediaExtJs(seg)
-          : seg.replace(/\.(html?|php|aspx?|jsp)$/i, "");
-        if (isGenericTitle(stripped, u.hostname)) continue;
-        const cand = cleanTitleCandidate(stripped.replace(/_/g, " "), u.hostname);
-        if (!isGenericTitle(cand, u.hostname)) return cand;
+        let seg = segs[i]; try { seg = decodeURIComponent(seg); } catch (_) {}
+        const s = isMedia ? stripMediaExt(seg) : seg.replace(/\.(html?|php|aspx?|jsp)$/i, "");
+        const c = cleanTitle(s.replace(/_/g, " "), u.hostname);
+        if (!isGenericTitle(c, u.hostname)) return c;
       }
     } catch (_) {}
     return "";
   }
-
-  function extractManifestTitleText(m3u8Text) {
-    if (!m3u8Text) return "";
-    const lines = String(m3u8Text).split(/\r?\n/);
-    for (const rawLine of lines) {
-      const line = rawLine.trim();
-      if (!line.startsWith("#EXT-X-SESSION-DATA:")) continue;
-      const idM = line.match(/DATA-ID="([^"]+)"/i);
-      const valM = line.match(/VALUE="([^"]+)"/i);
-      if (idM && valM && /(title|name)/i.test(idM[1])) {
-        const cand = cleanTitleCandidate(valM[1]);
-        if (!isGenericTitle(cand)) return cand;
+  function manifestTitle(text) {
+    for (const raw of String(text || "").split(/\r?\n/)) {
+      const l = raw.trim();
+      if (!l.startsWith("#EXT-X-SESSION-DATA:")) continue;
+      const id = l.match(/DATA-ID="([^"]+)"/i), val = l.match(/VALUE="([^"]+)"/i);
+      if (id && val && /(title|name)/i.test(id[1])) {
+        const c = cleanTitle(val[1]);
+        if (!isGenericTitle(c)) return c;
       }
     }
     return "";
   }
-
-  function collectDomTitleCandidates(targetDoc, matchFrameSrc = "") {
+  function domTitleCandidates(doc, matchSrc = "") {
     const out = [];
-    if (!targetDoc) return out;
-    let host = "";
-    try { host = targetDoc.location?.hostname || ""; } catch (_) {}
-    const push = (source, raw) => {
-      const cand = cleanTitleCandidate(raw, host);
-      if (!isGenericTitle(cand, host)) out.push({ source, name: cand });
-    };
+    if (!doc) return out;
+    let host = ""; try { host = doc.location?.hostname || ""; } catch (_) {}
+    const push = (source, raw) => { const c = cleanTitle(raw, host); if (!isGenericTitle(c, host)) out.push({ source, name: c }); };
     try {
-      if (matchFrameSrc) {
-        const targetNoHash = matchFrameSrc.split("#")[0];
-        for (const fr of targetDoc.querySelectorAll("iframe")) {
+      if (matchSrc) {
+        const noHash = matchSrc.split("#")[0];
+        for (const fr of doc.querySelectorAll("iframe")) {
           const src = fr.currentSrc || fr.src || fr.getAttribute("data-src") || "";
-          if (src && (src === matchFrameSrc || src.split("#")[0] === targetNoHash)) {
-            push("Iframe title", fr.getAttribute("title") || fr.getAttribute("aria-label") || fr.getAttribute("data-title"));
-          }
+          if (src && (src === matchSrc || src.split("#")[0] === noHash)) push("Iframe", fr.title || fr.getAttribute("aria-label") || fr.getAttribute("data-title"));
         }
       }
       for (const sel of ['meta[property="og:title"]', 'meta[name="twitter:title"]', 'meta[name="title"]']) {
-        const el = targetDoc.querySelector(sel);
-        if (el?.content) push("Page meta", el.content);
+        const el = doc.querySelector(sel); if (el?.content) push("Meta", el.content);
       }
-      for (const v of targetDoc.querySelectorAll("video[title], video[data-title], [itemprop='name']")) {
-        const txt = v.getAttribute("title") || v.getAttribute("data-title") || v.getAttribute("content") || v.textContent;
-        if (txt && txt.length <= 140) push("Video metadata", txt);
+      for (const v of doc.querySelectorAll("video[title],video[data-title],[itemprop='name']")) {
+        const t = v.getAttribute("title") || v.getAttribute("data-title") || v.getAttribute("content") || v.textContent;
+        if (t && t.length <= 140) push("Video", t);
       }
-      const h1 = targetDoc.querySelector("h1");
-      if (h1?.innerText && h1.innerText.trim().length <= 140) {
-        push("Heading", h1.innerText);
-      }
-      if (targetDoc.title) push("Page title", targetDoc.title);
-      if (targetDoc.location?.href) {
-        const slug = deriveTitleFromUrl(targetDoc.location.href, false);
-        if (slug) out.push({ source: "Page URL", name: slug });
-      }
+      const h1 = doc.querySelector("h1"); if (h1?.innerText && h1.innerText.trim().length <= 140) push("Heading", h1.innerText);
+      if (doc.title) push("Page", doc.title);
+      if (doc.location?.href) { const slug = titleFromUrl(doc.location.href); if (slug) out.push({ source: "URL", name: slug }); }
     } catch (_) {}
     return out;
   }
-
-  function getFrameTitleContext() {
-    const out = [];
-    const seen = new Set();
-    const pushList = (arr) => {
-      for (const c of arr) {
-        const k = c.name.toLowerCase();
-        if (!seen.has(k)) {
-          seen.add(k);
-          out.push(c);
-        }
-      }
-    };
-    try {
-      if (window.top && window.top.document && window.top !== window.self) {
-        pushList(collectDomTitleCandidates(window.top.document, location.href));
-      }
-    } catch (_) {}
-    pushList(collectDomTitleCandidates(document));
+  function frameTitleContext() {
+    const out = [], seen = new Set();
+    const add = (arr) => { for (const c of arr) { const k = c.name.toLowerCase(); if (!seen.has(k)) { seen.add(k); out.push(c); } } };
+    try { if (window.top?.document && window.top !== window.self) add(domTitleCandidates(window.top.document, location.href)); } catch (_) {}
+    add(domTitleCandidates(document));
     return out.slice(0, 5);
   }
-
-  function collectStreamNameCandidates(item, targetUrl = "") {
-    const out = [];
-    const seen = new Set();
-    const push = (source, raw, hostHint = "") => {
-      const cand = cleanTitleCandidate(raw, hostHint);
-      if (!cand || isGenericTitle(cand, hostHint)) return;
-      const key = cand.toLowerCase();
-      if (!seen.has(key)) {
-        seen.add(key);
-        out.push({ source, name: cand });
-      }
+  function nameCandidates(item, targetUrl = "") {
+    const out = [], seen = new Set();
+    const push = (source, raw, host = "") => {
+      const c = cleanTitle(raw, host);
+      if (!c || (source !== "Custom" && isGenericTitle(c, host))) return;
+      const k = c.toLowerCase(); if (!seen.has(k)) { seen.add(k); out.push({ source, name: c }); }
     };
-
-    if (item?.customName) {
-      const custom = cleanTitleCandidate(item.customName);
-      if (custom) {
-        seen.add(custom.toLowerCase());
-        out.push({ source: "Custom", name: custom });
-      }
-    }
-    if (item?.inspectMeta?.suggested_name) {
-      push("Stream metadata", item.inspectMeta.suggested_name);
-    }
-    const cachedM3u8 = manifestCache.get(targetUrl || item?.url) || manifestCache.get(item?.url);
-    if (cachedM3u8?.text) {
-      push("Manifest", extractManifestTitleText(cachedM3u8.text));
-    }
-    const effectiveUrl = targetUrl || item?.url || "";
-    if (effectiveUrl) {
-      push("Stream URL", deriveTitleFromUrl(effectiveUrl, true));
-    }
-    if (isTopFrame) {
-      for (const c of collectDomTitleCandidates(document, item?.pageSrc || "")) {
-        push(c.source, c.name, location.hostname);
-      }
-    }
-    if (Array.isArray(item?.frameCandidates)) {
-      for (const c of item.frameCandidates) {
-        push(c.source || "Player frame", c.name);
-      }
-    }
-    if (item?.frameTitle) push("Player frame", item.frameTitle);
-    if (item?.title) push("Detected title", item.title);
-    if (item?.pageSrc) push("Frame URL", deriveTitleFromUrl(item.pageSrc, false));
+    if (item?.customName) push("Custom", item.customName);
+    if (item?.inspectMeta?.suggested_name) push("Metadata", item.inspectMeta.suggested_name);
+    const cached = manifestCache.get(targetUrl || item?.url) || manifestCache.get(item?.url);
+    if (cached?.text) push("Manifest", manifestTitle(cached.text));
+    if (targetUrl || item?.url) push("Stream URL", titleFromUrl(targetUrl || item.url, true));
+    if (isTopFrame) for (const c of domTitleCandidates(document, item?.pageSrc || "")) push(c.source, c.name, location.hostname);
+    for (const c of item?.frameCandidates || []) push(c.source || "Frame", c.name);
+    if (item?.frameTitle) push("Frame", item.frameTitle);
+    if (item?.title) push("Detected", item.title);
+    if (item?.pageSrc) push("Frame URL", titleFromUrl(item.pageSrc));
     return out;
   }
-
-  function resolveBestStreamTitle(item, targetUrl = "") {
-    const cands = collectStreamNameCandidates(item, targetUrl);
-    if (cands.length) return cands[0].name.slice(0, 120);
-    if (isTopFrame) {
-      const hostSlug = (location.hostname || "video").replace(/^www\./i, "").split(".")[0] || "video";
-      return `video_${hostSlug}`.slice(0, 120);
-    }
-    return "video";
+  function bestTitle(item, targetUrl = "") {
+    const c = nameCandidates(item, targetUrl);
+    if (c.length) return c[0].name.slice(0, 120);
+    return isTopFrame ? `video_${(location.hostname || "video").replace(/^www\./i, "").split(".")[0] || "video"}`.slice(0, 120) : "video";
   }
 
+  // --- Reporting & manifest cache ---
   function cacheManifest(url, finalUrl, text, pageSrc) {
     if (!url || !text || !String(text).trimStart().startsWith("#EXTM3U")) return;
-    const payload = {
-      url,
-      finalUrl: finalUrl || url,
-      text: String(text),
-      pageSrc: pageSrc || location.href,
-    };
+    const m = { url, finalUrl: finalUrl || url, text: String(text), pageSrc: pageSrc || location.href };
     if (isTopFrame) {
-      manifestCache.set(url, payload);
-      if (finalUrl && finalUrl !== url) manifestCache.set(finalUrl, payload);
+      manifestCache.set(url, m);
+      if (finalUrl && finalUrl !== url) manifestCache.set(finalUrl, m);
     } else {
-      try {
-        window.top.postMessage({ action: MSG_MANIFEST, manifest: payload }, "*");
-      } catch (_) {}
+      try { window.top.postMessage({ action: MSG.MANIFEST, manifest: m }, "*"); } catch (_) {}
     }
   }
-
-  function reportPopupBlocked(reason) {
-    if (isTopFrame) {
-      popupsBlockedCount++;
-      requestRenderUi();
-    } else {
-      try {
-        window.top.postMessage({ action: MSG_POPUP, reason: reason || "popup" }, "*");
-      } catch (_) {}
-    }
+  function reportPopup() {
+    if (isTopFrame) { popupsBlockedCount++; updateHeaderStats(); }
+    else { try { window.top.postMessage({ action: MSG.POPUP }, "*"); } catch (_) {} }
   }
-
   function reportStream(rawUrl, source, forcedKind = null, meta = null) {
     if (!authToken) return;
-    const abs = resolveAbsUrl(rawUrl);
+    const abs = resolveAbs(rawUrl);
     if (!abs) return;
-    const kind = forcedKind || classifyMediaUrl(abs);
+    if (isVirtualAbyss(abs)) {
+      const slug = extractAbyssSlug(location.href);
+      if (slug) reportStream(`https://abyssplayer.com/?v=${slug}`, "abyss-sw", "abyss", { abyssSlug: slug });
+      return;
+    }
+    const kind = forcedKind || classifyUrl(abs);
     if (!kind) return;
-    if (isLikelyAdUrl(abs)) {
-      if (isTopFrame) adBlockedCount++;
-      return;
-    }
-    if (kind === "mp4" && isLikelySegmentNoiseUrl(abs) && !(meta && meta.fromContentSniff)) {
-      return;
-    }
+    if (isAdUrl(abs)) { if (isTopFrame) adBlockedCount++; return; }
+    if (kind === "mp4" && isSegNoise(abs) && !meta?.fromContentSniff) return;
 
-    localDetectedHere.add(abs);
-    const frameCandidates = getFrameTitleContext();
-    const framePrimaryTitle = frameCandidates.length ? frameCandidates[0].name : "";
+    const abyssSlug = kind === "abyss" ? (meta?.abyssSlug || extractAbyssSlug(abs) || extractAbyssSlug(location.href)) : "";
+    const key = kind === "abyss" && abyssSlug ? `https://abyssplayer.com/?v=${abyssSlug}` : abs;
+    if (isTopFrame) {
+      const existing = detected.get(key);
+      if (existing) {
+        if (meta?.contentLength > 0 && !existing.fileSize) existing.fileSize = meta.contentLength;
+        if (meta?.contentFormat && !existing.contentFormat) existing.contentFormat = meta.contentFormat;
+        return;
+      }
+    } else if (localSeen.has(key)) return;
+
+    localSeen.add(key);
+    const frameCandidates = frameTitleContext();
     const entry = {
-      url: abs,
+      url: key,
       kind,
+      abyssSlug,
       source: isTopFrame ? source : `iframe:${source}`,
       pageSrc: location.href,
-      origin: deriveOrigin(location.href),
+      origin: originOf(location.href),
       frameId: FRAME_ID,
-      frameTitle: framePrimaryTitle,
+      frameTitle: frameCandidates[0]?.name || "",
       frameCandidates,
-      title: framePrimaryTitle,
+      title: frameCandidates[0]?.name || "",
       customName: "",
       seenAt: Date.now(),
       selectedConns: "8",
       variants: null,
       selectedVariantIdx: null,
-      inspectMeta: meta && meta.contentFormat ? { content_format: meta.contentFormat } : null,
-      fileSize: meta && meta.contentLength > 0 ? meta.contentLength : null,
-      contentFormat: meta && meta.contentFormat ? meta.contentFormat : null,
+      inspectMeta: meta?.contentFormat ? { content_format: meta.contentFormat } : null,
+      fileSize: meta?.contentLength > 0 ? meta.contentLength : null,
+      contentFormat: meta?.contentFormat || null,
       dismissed: false,
       infoMsg: "",
     };
     if (isTopFrame) {
-      entry.title = resolveBestStreamTitle(entry);
-    }
-
-    if (isTopFrame) {
-      const existing = detectedUrls.get(abs);
-      if (!existing) {
-        detectedUrls.set(abs, entry);
-        if (kind !== "torrent") scheduleSmartInspect(entry);
-        requestRenderUi();
-      } else if (meta) {
-        if (meta.contentLength > 0 && !existing.fileSize) existing.fileSize = meta.contentLength;
-        if (meta.contentFormat && !existing.contentFormat) existing.contentFormat = meta.contentFormat;
-      }
+      entry.title = bestTitle(entry);
+      detected.set(key, entry);
+      if (kind !== "torrent") scheduleInspect(entry);
+      scheduleRender();
     } else {
-      try {
-        window.top.postMessage({ action: MSG_FOUND, entry }, "*");
-      } catch (_) {}
+      try { window.top.postMessage({ action: MSG.FOUND, entry }, "*"); } catch (_) {}
     }
   }
 
-  // Generic safe Dean Edwards p,a,c,k,e,d unpacker (pure regex/radix conversion, zero eval())
-  function unpackPackedScripts(srcText) {
-    const outputs = [];
-    if (!srcText || !srcText.includes("eval(function(p,a,c,k,e,")) return outputs;
+  // --- Inline script candidate scanner (safe regex packer unpack, zero eval) ---
+  function unpackPacked(src) {
+    const out = [];
+    if (!src?.includes("eval(function(p,a,c,k,e,")) return out;
     const re = /eval\(function\(p,a,c,k,e,[dr]\)\{[\s\S]*?\}\(\s*(['"])((?:\\.|(?!\1)[^\\])*)\1\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(['"])((?:\\.|(?!\5)[^\\])*)\5\.split\(['"]\|['"]\)/g;
     let m;
-    while ((m = re.exec(srcText)) !== null) {
+    while ((m = re.exec(src)) !== null) {
       try {
-        const unesc = (str, q) =>
-          str.replace(/\\\\/g, "\u0000").replace(new RegExp("\\\\" + q, "g"), q).replace(/\\n/g, "\n").replace(/\u0000/g, "\\");
-        const payload = unesc(m[2], m[1]);
-        const radix = Math.max(2, Math.min(62, parseInt(m[3], 10) || 36));
-        const count = parseInt(m[4], 10) || 0;
-        const dict = unesc(m[6], m[5]).split("|");
-        const digits = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
-        const encode = (num) => {
-          if (num === 0) return "0";
-          let n = num;
-          let out = "";
-          while (n > 0) {
-            out = digits[n % radix] + out;
-            n = Math.floor(n / radix);
-          }
-          return out;
-        };
+        const unesc = (s, q) => s.replace(/\\\\/g, "\u0000").replace(new RegExp("\\\\" + q, "g"), q).replace(/\\n/g, "\n").replace(/\u0000/g, "\\");
+        const payload = unesc(m[2], m[1]), radix = Math.max(2, Math.min(62, parseInt(m[3], 10) || 36)), count = parseInt(m[4], 10) || 0;
+        const dict = unesc(m[6], m[5]).split("|"), digits = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        const enc = (n) => { if (!n) return "0"; let x = n, s = ""; while (x > 0) { s = digits[x % radix] + s; x = Math.floor(x / radix); } return s; };
         const sym = Object.create(null);
-        for (let i = 0; i < count && i < dict.length; i++) {
-          if (dict[i]) sym[encode(i)] = dict[i];
-        }
-        const unpacked = payload.replace(/\b[0-9a-zA-Z]+\b/g, (tok) => (tok in sym ? sym[tok] : tok));
-        outputs.push(unpacked);
+        for (let i = 0; i < count && i < dict.length; i++) if (dict[i]) sym[enc(i)] = dict[i];
+        out.push(payload.replace(/\b[0-9a-zA-Z]+\b/g, (tok) => (tok in sym ? sym[tok] : tok)));
       } catch (_) {}
-    }
-    return outputs;
-  }
-
-  function extractCandidateUrlsFromText(text) {
-    const out = new Set();
-    if (!text) return out;
-    const normalized = text.replace(/\\\//g, "/").replace(/\\u0026/gi, "&").replace(/&amp;/gi, "&");
-    const absRe = /https?:\/\/[^\s"'<>\\`)]+/gi;
-    let m;
-    while ((m = absRe.exec(normalized)) !== null) {
-      out.add(m[0].replace(/[,;)\]]+$/, ""));
-    }
-    const relRe = /["'](\/[a-zA-Z0-9_~./?=&%-]{4,350})["']/g;
-    while ((m = relRe.exec(normalized)) !== null) {
-      out.add(m[1]);
     }
     return out;
   }
-
-  function looksLikeProbeCandidate(absUrl) {
-    try {
-      const u = new URL(absUrl);
-      const low = (u.pathname + u.search).toLowerCase();
-      if (isLikelyAdUrl(absUrl)) return false;
-      if (/\.(js|css|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|vtt|srt|xml|rss)(\?|#|$)/i.test(u.pathname)) {
-        return false;
-      }
-      if (/\/(embed|e|v)\/[a-z0-9_-]+$/i.test(u.pathname)) return false;
-      if (classifyMediaUrl(absUrl)) return true;
-      return /\.(txt|php|ashx)(\?|#|$)|\/(hls\d*|stream|master|playlist|manifest|index|video|media|play)\b|format=(hls|m3u8|mp4)/i.test(low);
-    } catch (_) {
-      return false;
-    }
+  function extractUrls(text) {
+    const out = new Set();
+    if (!text) return out;
+    const norm = text.replace(/\\\//g, "/").replace(/\\u0026/gi, "&").replace(/&amp;/gi, "&");
+    for (const m of norm.matchAll(/https?:\/\/[^\s"'<>\\`)]+/gi)) out.add(m[0].replace(/[,;)\]]+$/, ""));
+    for (const m of norm.matchAll(/["'](\/[a-zA-Z0-9_~./?=&%-]{4,350})["']/g)) out.add(m[1]);
+    return out;
   }
-
-  async function probeCandidateContentUrl(absUrl) {
-    if (probedCandidateUrls.has(absUrl)) return;
-    probedCandidateUrls.add(absUrl);
-    if (!authToken || isLikelyAdUrl(absUrl)) return;
-
-    // 1) Try same-origin / CORS fetch inspecting actual bytes (avoid cross-origin Range preflight!)
-    const isSameOrig = deriveOrigin(absUrl) === location.origin;
+  function isProbeCand(abs) {
+    try {
+      const u = new URL(abs);
+      if (isAdUrl(abs) || isVirtualAbyss(abs)) return false;
+      if (/\.(js|css|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|vtt|srt|xml|rss)(\?|#|$)/i.test(u.pathname)) return false;
+      if (/\/(embed|e|v)\/[a-z0-9_-]+$/i.test(u.pathname)) return false;
+      if (classifyUrl(abs)) return true;
+      return /\.(txt|php|ashx)(\?|#|$)|\/(hls\d*|stream|master|playlist|manifest|index|video|media|play)\b|format=(hls|m3u8|mp4)/i.test(u.pathname + u.search);
+    } catch { return false; }
+  }
+  async function probeCandidate(absUrl) {
+    if (probedUrls.has(absUrl) || !authToken || isAdUrl(absUrl)) return;
+    probedUrls.add(absUrl);
+    const sameOrig = originOf(absUrl) === location.origin;
     for (const creds of ["include", "omit"]) {
       try {
-        const res = await fetch(absUrl, {
-          method: "GET",
-          credentials: creds,
-          mode: "cors",
-          headers: isSameOrig ? { Range: "bytes=0-4095" } : undefined,
-        });
-        if (!res.ok) continue;
+        const res = await fetchTimeout(absUrl, { method: "GET", credentials: creds, mode: "cors", headers: sameOrig ? { Range: "bytes=0-4095" } : undefined }, 7000);
+        if (!res.ok || !res.body?.getReader) continue;
         const ct = (res.headers.get("content-type") || "").toLowerCase();
-        const cr = res.headers.get("content-range") || "";
-        const crMatch = cr.match(/\/(\d+)\s*$/);
-        const totalSize = crMatch ? Number(crMatch[1]) : (Number(res.headers.get("content-length") || "0") || 0);
-        if (!res.body || !res.body.getReader) continue;
+        const totalSize = parseHdrSize(`content-range: ${res.headers.get("content-range") || ""}\ncontent-length: ${res.headers.get("content-length") || ""}`);
         const reader = res.body.getReader();
-        let bytes = new Uint8Array(0);
-        while (bytes.length < 4096) {
-          const { value, done } = await reader.read();
-          if (value && value.length) {
-            const next = new Uint8Array(bytes.length + value.length);
-            next.set(bytes, 0);
-            next.set(value, bytes.length);
-            bytes = next;
-          }
-          if (done || bytes.length >= 2048) break;
-        }
-        const sniff = sniffBytesContent(bytes, ct);
-        if (sniff && sniff.kind === "hls") {
-          let fullChunks = [bytes];
-          let totalRead = bytes.length;
-          while (totalRead < 1500000) {
-            const { value, done } = await reader.read();
-            if (value && value.length) {
-              fullChunks.push(value);
-              totalRead += value.length;
-            }
-            if (done) break;
-          }
-          const combined = new Uint8Array(totalRead);
-          let pos = 0;
-          for (const ch of fullChunks) {
-            combined.set(ch, pos);
-            pos += ch.length;
-          }
-          const fullText = new TextDecoder("utf-8", { fatal: false }).decode(combined);
-          if (fullText.trimStart().startsWith("#EXTM3U")) {
-            const finalUrl = res.url || absUrl;
-            cacheManifest(absUrl, finalUrl, fullText, location.href);
+        const { bytes, done } = await readStreamBytes(reader, 2048, 4096);
+        const sniff = sniffBytes(bytes, ct);
+        if (sniff?.kind === "hls") {
+          const text = done ? new TextDecoder("utf-8", { fatal: false }).decode(bytes) : await readFullFromReader(reader, bytes);
+          if (text.trimStart().startsWith("#EXTM3U")) {
+            cacheManifest(absUrl, res.url || absUrl, text, location.href);
             reportStream(absUrl, "content-scan", "hls", { contentFormat: "hls" });
           }
           return;
         }
         try { await reader.cancel(); } catch (_) {}
-        if (sniff && sniff.kind === "mp4") {
-          reportStream(absUrl, "content-scan", "mp4", {
-            contentLength: totalSize,
-            contentFormat: sniff.format,
-            fromContentSniff: true,
-          });
-        }
+        if (sniff?.kind === "mp4") reportStream(absUrl, "content-scan", "mp4", { contentLength: totalSize, contentFormat: sniff.format, fromContentSniff: true });
         return;
       } catch (_) {}
     }
-
-    // 2) Fallback: cross-origin GM.xmlHttpRequest Range content sniff
     try {
-      const gm = await gmRequest({
-        method: "GET",
-        url: absUrl,
-        headers: {
-          Range: "bytes=0-4095",
-          Referer: location.href,
-          Origin: location.origin,
-        },
-        responseType: "arraybuffer",
-        timeout: 8000,
-      });
-      if (gm.status >= 200 && gm.status < 300) {
-        const bytes = gm.response ? new Uint8Array(gm.response) : new Uint8Array(0);
-        const hdrs = String(gm.responseHeaders || "");
-        const ctM = hdrs.match(/^content-type:\s*([^\r\n]+)/im);
-        const crM = hdrs.match(/^content-range:\s*bytes\s+\d+-\d+\/(\d+)/im);
-        const clM = hdrs.match(/^content-length:\s*(\d+)/im);
-        const ct = ctM ? ctM[1].toLowerCase() : "";
-        const totalSize = crM ? Number(crM[1]) : (clM ? Number(clM[1]) : 0);
-        const sniff = sniffBytesContent(bytes, ct);
-        if (sniff && sniff.kind === "hls") {
-          // Fetch full playlist text if it didn't honor range or was truncated at 4096
-          let text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-          if (gm.status === 206 || bytes.length >= 4096) {
-            try {
-              const fullRes = await gmRequest({
-                method: "GET",
-                url: absUrl,
-                headers: { Referer: location.href, Origin: location.origin },
-                timeout: 12000,
-              });
-              if (fullRes.status >= 200 && fullRes.status < 300 && fullRes.responseText) {
-                text = fullRes.responseText;
-              }
-            } catch (_) {}
-          }
-          if (text.trimStart().startsWith("#EXTM3U")) {
-            cacheManifest(absUrl, gm.finalUrl || absUrl, text, location.href);
-            reportStream(absUrl, "content-scan", "hls", { contentFormat: "hls" });
-          }
-        } else if (sniff && sniff.kind === "mp4") {
-          reportStream(absUrl, "content-scan", "mp4", {
-            contentLength: totalSize,
-            contentFormat: sniff.format,
-            fromContentSniff: true,
-          });
+      const gm = await gmReq({ method: "GET", url: absUrl, headers: { Range: "bytes=0-4095", Referer: location.href, Origin: location.origin }, responseType: "arraybuffer", timeout: 8000 });
+      if (gm.status < 200 || gm.status >= 300) return;
+      const bytes = gm.response ? new Uint8Array(gm.response) : new Uint8Array(0);
+      const hdrs = String(gm.responseHeaders || "");
+      const ct = (hdrs.match(/^content-type:\s*([^\r\n]+)/im)?.[1] || "").toLowerCase();
+      const totalSize = parseHdrSize(hdrs);
+      const sniff = sniffBytes(bytes, ct);
+      if (sniff?.kind === "hls") {
+        let text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+        if (gm.status === 206 || bytes.length >= 4096) {
+          const full = await gmReq({ method: "GET", url: absUrl, headers: { Referer: location.href, Origin: location.origin }, timeout: 12000 }).catch(() => null);
+          if (full?.status >= 200 && full.status < 300 && full.responseText) text = full.responseText;
         }
+        if (text.trimStart().startsWith("#EXTM3U")) {
+          cacheManifest(absUrl, gm.finalUrl || absUrl, text, location.href);
+          reportStream(absUrl, "content-scan", "hls", { contentFormat: "hls" });
+        }
+      } else if (sniff?.kind === "mp4") {
+        reportStream(absUrl, "content-scan", "mp4", { contentLength: totalSize, contentFormat: sniff.format, fromContentSniff: true });
       }
     } catch (_) {}
   }
-
-  let candidateScanRunning = false;
-  async function scanInlineCandidates() {
+  async function scanInline() {
     if (!authToken || candidateScanRunning) return;
     candidateScanRunning = true;
     try {
-      const candidates = [];
-      const seen = new Set();
-      const addCand = (raw) => {
-        const abs = resolveAbsUrl(raw);
-        if (!abs || seen.has(abs) || localDetectedHere.has(abs) || probedCandidateUrls.has(abs)) return;
-        if (!looksLikeProbeCandidate(abs)) return;
-        seen.add(abs);
-        candidates.push(abs);
+      const cands = [], seen = new Set();
+      const add = (raw) => {
+        const abs = resolveAbs(raw);
+        if (abs && !seen.has(abs) && !localSeen.has(abs) && !probedUrls.has(abs) && isProbeCand(abs)) { seen.add(abs); cands.push(abs); }
       };
-
       try {
-        document.querySelectorAll("[data-src],[data-file],[data-url],[data-hls],[data-stream]").forEach((el) => {
-          ["data-src", "data-file", "data-url", "data-hls", "data-stream"].forEach((attr) => {
-            const v = el.getAttribute(attr);
-            if (v) addCand(v);
-          });
-        });
-      } catch (_) {}
-
-      try {
-        document.querySelectorAll("script:not([src]), script[type*='json']").forEach((s) => {
-          const txt = s.textContent || "";
-          if (!txt || txt.length > 500000) return;
-          extractCandidateUrlsFromText(txt).forEach(addCand);
-          unpackPackedScripts(txt).forEach((unpacked) => {
-            extractCandidateUrlsFromText(unpacked).forEach(addCand);
-          });
-        });
-      } catch (_) {}
-
-      // Prioritize explicitly media/manifest URLs and cap per scan pass
-      candidates.sort((a, b) => {
-        const am = /master|playlist|m3u8|hls/i.test(a) ? 0 : 1;
-        const bm = /master|playlist|m3u8|hls/i.test(b) ? 0 : 1;
-        return am - bm;
-      });
-      const slice = candidates.slice(0, 12);
-      for (let i = 0; i < slice.length; i += 3) {
-        await Promise.all(slice.slice(i, i + 3).map((u) => probeCandidateContentUrl(u)));
-      }
-    } finally {
-      candidateScanRunning = false;
-    }
-  }
-
-  // Generic overlay click-hijack detector shared between MAIN world & userscript DOM
-  function isHijackOverlayNode(el) {
-    if (!el || el.nodeType !== 1) return false;
-    if (el.id === "ayush-hls-host" || (el.closest && el.closest("#ayush-hls-host"))) return false;
-    const tag = el.tagName;
-    if (!tag || /^(HTML|BODY|VIDEO|AUDIO|IFRAME|INPUT|SELECT|TEXTAREA|OPTION|BUTTON|PATH|SVG|CANVAS|IMG)$/i.test(tag)) return false;
-    const cls = typeof el.className === "string" ? el.className : "";
-    if (/contract-trigger|expand-trigger|resize-sensor|jw-icon|jw-slider|jw-knob|jw-progress|jw-menu|jw-controlbar|vjs-control|plyr__control/i.test(cls)) return false;
-    if (el.closest && el.closest("button, [role='button'], [role='slider'], .jw-controlbar, .vjs-control-bar, .plyr__controls")) return false;
-
-    const cs = getComputedStyle(el);
-    if (cs.pointerEvents === "none" || cs.display === "none" || cs.visibility === "hidden") return false;
-    if (cs.position !== "fixed" && cs.position !== "absolute") return false;
-
-    const rect = el.getBoundingClientRect();
-    if (rect.width < 160 || rect.height < 100) return false;
-
-    const vw = window.innerWidth || 1000;
-    const vh = window.innerHeight || 700;
-    const coversViewport = rect.width >= vw * 0.45 && rect.height >= vh * 0.45;
-    let coversMedia = false;
-    if (!coversViewport) {
-      const players = document.querySelectorAll("video, iframe, .jwplayer, .video-js, .plyr, [id*='player']");
-      for (const pl of players) {
-        const pr = pl.getBoundingClientRect();
-        if (pr.width < 120 || pr.height < 80) continue;
-        const ix = Math.max(0, Math.min(rect.right, pr.right) - Math.max(rect.left, pr.left));
-        const iy = Math.max(0, Math.min(rect.bottom, pr.bottom) - Math.max(rect.top, pr.top));
-        if (ix * iy >= pr.width * pr.height * 0.45) {
-          coversMedia = true;
-          break;
+        for (const el of document.querySelectorAll("[data-src],[data-file],[data-url],[data-hls],[data-stream]")) {
+          for (const a of ["data-src", "data-file", "data-url", "data-hls", "data-stream"]) { const v = el.getAttribute(a); if (v) add(v); }
         }
-      }
-    }
-    if (!coversViewport && !coversMedia) return false;
-
-    if (el.querySelector && el.querySelector("video, audio, iframe, img, svg, canvas, input, select, button, [role='button'], [role='slider']")) return false;
-    if ((cs.backgroundImage || "none") !== "none") return false;
-    const textLen = (el.innerText || "").trim().length;
-    const zi = parseInt(cs.zIndex || "0", 10) || 0;
-    const op = parseFloat(cs.opacity || "1");
-    if (op === 0 && zi < 50) return false;
-    const bg = cs.backgroundColor || "";
-    const alphaMatch = bg.match(/^rgba\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*,\s*([\d.]+)\s*\)$/i);
-    const isTransparentBg = !bg || bg === "transparent" || bg === "rgba(0, 0, 0, 0)" || (alphaMatch ? parseFloat(alphaMatch[1]) <= 0.15 : false);
-
-    if (tag === "A" && textLen <= 4 && (coversViewport || coversMedia)) return true;
-    if (textLen > 2) return false;
-    const decoyLook = (op > 0 && op <= 0.65) || isTransparentBg || cs.cursor === "pointer";
-    if (!decoyLook) return false;
-    const parentZi = el.parentElement ? (parseInt(getComputedStyle(el.parentElement).zIndex || "0", 10) || 0) : 0;
-    return zi >= 50 || parentZi >= 50 || (op > 0 && op <= 0.65) || (cs.cursor === "pointer" && isTransparentBg) || (el.parentElement === document.body && isTransparentBg);
+        for (const s of document.querySelectorAll("script:not([src]),script[type*='json']")) {
+          const t = s.textContent || "";
+          if (!t || t.length > 500000) continue;
+          extractUrls(t).forEach(add);
+          unpackPacked(t).forEach((u) => extractUrls(u).forEach(add));
+        }
+      } catch (_) {}
+      cands.sort((a, b) => (/master|playlist|m3u8|hls/i.test(a) ? 0 : 1) - (/master|playlist|m3u8|hls/i.test(b) ? 0 : 1));
+      const slice = cands.slice(0, 12);
+      for (let i = 0; i < slice.length; i += 3) await Promise.all(slice.slice(i, i + 3).map(probeCandidate));
+    } finally { candidateScanRunning = false; }
   }
 
-  function sweepHijackOverlaysDom() {
-    if (!shieldEnabled || !document.body) return 0;
-    let newlyBlocked = 0;
+  // --- Overlay sweep (throttled & skipped on non-media pages) ---
+  function sweepOverlays() {
+    if (!shieldEnabled || !document.body) return;
+    if (isTopFrame && !document.querySelector("video,iframe")) return;
+    let blocked = 0;
     try {
-      const nodes = document.querySelectorAll("div, a, span, ins, section");
-      for (const el of nodes) {
-        const already = Boolean(el.getAttribute && el.getAttribute("data-nesthub-shielded"));
-        if (already && el.style.display === "none" && el.style.pointerEvents === "none") continue;
-        if (isHijackOverlayNode(el)) {
-          if (!already) {
-            el.setAttribute("data-nesthub-shielded", "1");
-            newlyBlocked++;
-          }
+      for (const el of document.querySelectorAll("div,a,span,ins,section")) {
+        const prev = el.getAttribute("data-nesthub-shielded");
+        if (prev && el.style.display === "none" && el.style.pointerEvents === "none") continue;
+        if (isHijackOverlay(el)) {
+          if (!prev) { el.setAttribute("data-nesthub-shielded", "1"); blocked++; }
           el.style.setProperty("pointer-events", "none", "important");
           el.style.setProperty("display", "none", "important");
         }
       }
     } catch (_) {}
-    if (newlyBlocked > 0) reportPopupBlocked("overlay");
-    return newlyBlocked;
+    if (blocked > 0) reportPopup();
   }
 
-  // Function injected verbatim into page MAIN world (no nested backtick fragility!)
-  function pageWorldHookBootstrap(cfg) {
-    if (window.__ayushHlsHooked) return;
-    window.__ayushHlsHooked = true;
-    window.__ayushShieldOn = cfg.shieldOn !== false;
+  // --- 3. Page MAIN-world hook bootstrap (reuses sniffBytes & isHijackOverlay) ---
+  function pageHook(cfg, sniffFn, overlayFn, readHeadFn, readFullFn) {
+    if (window.__nhHooked) return;
+    window.__nhHooked = true;
+    window.__nhShield = cfg.shieldOn !== false;
 
-    let allowOpenUntil = 0;
-    let allowRealNavUntil = 0;
-    let lastPlayerClickAt = 0;
-    let lastPopupBlockAt = 0;
-    let forwardingClick = false;
-    const isTop = Boolean(cfg.isTopFrame);
-    const serverOrig = cfg.serverOrigin || "";
+    let allowOpenUntil = 0, allowNavUntil = 0, lastClickAt = 0, lastBlockAt = 0, fwdClick = false;
+    const { isTopFrame: isTop, serverOrigin: srvOrig } = cfg;
+    const emit = (t, detail) => { try { window.dispatchEvent(new CustomEvent(t, { detail })); } catch (_) {} };
+    const emitUrl = (url, src, meta = null) => emit("__nh_url", { url: String(url || ""), src, meta });
+    const emitM3u8 = (url, finalUrl, text) => { if (text?.trimStart().startsWith("#EXTM3U")) emit("__nh_m3u8", { url: String(url || ""), finalUrl: String(finalUrl || url || ""), text: String(text) }); };
+    const emitPopup = () => { lastBlockAt = Date.now(); emit("__nh_popup", {}); };
 
-    const emit = (u, src, meta) => {
-      try {
-        window.dispatchEvent(new CustomEvent("__ayush_hls_url", { detail: { url: String(u || ""), src, meta: meta || null } }));
-      } catch (_) {}
-    };
-    const emitManifest = (u, finalUrl, text) => {
-      try {
-        if (text && text.trimStart().startsWith("#EXTM3U")) {
-          window.dispatchEvent(new CustomEvent("__ayush_hls_manifest", {
-            detail: { url: String(u || ""), finalUrl: String(finalUrl || u || ""), text: String(text) },
-          }));
-        }
-      } catch (_) {}
-    };
-    const emitPopup = (reason) => {
-      lastPopupBlockAt = Date.now();
-      try {
-        window.dispatchEvent(new CustomEvent("__ayush_hls_popup", { detail: { reason } }));
-      } catch (_) {}
-    };
+    window.addEventListener("__nh_shield_set", (e) => { window.__nhShield = Boolean(e.detail); });
+    window.addEventListener("__nh_allow_open", () => { allowOpenUntil = Date.now() + 1500; });
 
-    window.addEventListener("__ayush_shield_set", (ev) => {
-      window.__ayushShieldOn = Boolean(ev.detail);
-    });
-    window.addEventListener("__ayush_allow_open_once", () => {
-      allowOpenUntil = Date.now() + 1500;
-    });
-
-    const isLikelyPlayerEl = (target) => {
-      if (!target || target.nodeType !== 1) return false;
-      if (target.closest && target.closest("#ayush-hls-host")) return false;
-      if (target.tagName === "VIDEO" || target.tagName === "IFRAME") return true;
-      return Boolean(target.closest && target.closest("video, .jwplayer, .jw-wrapper, [class*='jw-'], .video-js, [class*='vjs-'], .plyr, .dplayer, [id*='player'], [class*='player']"));
-    };
-    const hasMediaPageContext = () => {
-      if (!isTop) return true;
-      return Boolean(document.querySelector("video, .jwplayer, .video-js, .plyr, [id*='player']"));
-    };
-    const isTransparentBg = (bgStr) => {
-      if (!bgStr || bgStr === "transparent" || bgStr === "rgba(0, 0, 0, 0)") return true;
-      const m = bgStr.match(/^rgba\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*,\s*([\d.]+)\s*\)$/i);
-      return m ? parseFloat(m[1]) <= 0.15 : false;
-    };
-
-    const looksOverlayHijack = (el) => {
-      if (!el || el.nodeType !== 1) return false;
-      if (el.id === "ayush-hls-host" || (el.closest && el.closest("#ayush-hls-host"))) return false;
-      const tag = el.tagName;
-      if (!tag || /^(HTML|BODY|VIDEO|AUDIO|IFRAME|INPUT|SELECT|TEXTAREA|OPTION|BUTTON|PATH|SVG|CANVAS|IMG)$/i.test(tag)) return false;
-      const cls = typeof el.className === "string" ? el.className : "";
-      if (/contract-trigger|expand-trigger|resize-sensor|jw-icon|jw-slider|jw-knob|jw-progress|jw-menu|jw-controlbar|vjs-control|plyr__control/i.test(cls)) return false;
-      if (el.closest && el.closest("button, [role='button'], [role='slider'], .jw-controlbar, .vjs-control-bar, .plyr__controls")) return false;
-      const cs = getComputedStyle(el);
-      if (cs.pointerEvents === "none" || cs.display === "none" || cs.visibility === "hidden") return false;
-      if (cs.position !== "fixed" && cs.position !== "absolute") return false;
-      const rect = el.getBoundingClientRect();
-      if (rect.width < 160 || rect.height < 100) return false;
-      const vw = window.innerWidth || 1000;
-      const vh = window.innerHeight || 700;
-      const big = rect.width >= vw * 0.45 && rect.height >= vh * 0.45;
-      let overVideo = false;
-      if (!big) {
-        const players = document.querySelectorAll("video, iframe, .jwplayer, .video-js, .plyr, [id*='player']");
-        for (const pl of players) {
-          const pr = pl.getBoundingClientRect();
-          if (pr.width < 120 || pr.height < 80) continue;
-          const ix = Math.max(0, Math.min(rect.right, pr.right) - Math.max(rect.left, pr.left));
-          const iy = Math.max(0, Math.min(rect.bottom, pr.bottom) - Math.max(rect.top, pr.top));
-          if (ix * iy >= pr.width * pr.height * 0.45) {
-            overVideo = true;
-            break;
-          }
-        }
-      }
-      if (!big && !overVideo) return false;
-      if (el.querySelector && el.querySelector("video, audio, iframe, img, svg, canvas, input, select, button, [role='button'], [role='slider']")) return false;
-      if ((cs.backgroundImage || "none") !== "none") return false;
-      const txtLen = (el.innerText || "").trim().length;
-      const zi = parseInt(cs.zIndex || "0", 10) || 0;
-      const op = parseFloat(cs.opacity || "1");
-      if (op === 0 && zi < 50) return false;
-      const transparentBg = isTransparentBg(cs.backgroundColor);
-      if (tag === "A" && txtLen <= 4) return true;
-      if (txtLen > 2) return false;
-      const decoyLook = (op > 0 && op <= 0.65) || transparentBg || cs.cursor === "pointer";
-      if (!decoyLook) return false;
-      const parentZi = el.parentElement ? (parseInt(getComputedStyle(el.parentElement).zIndex || "0", 10) || 0) : 0;
-      return zi >= 50 || parentZi >= 50 || (op > 0 && op <= 0.65) || (cs.cursor === "pointer" && transparentBg) || (el.parentElement === document.body && transparentBg);
-    };
-
-    const hideSuspectEl = (el) => {
-      try {
-        el.setAttribute("data-nesthub-shielded", "1");
-        el.style.setProperty("pointer-events", "none", "important");
-        el.style.setProperty("display", "none", "important");
-      } catch (_) {}
-    };
-
-    // 1) Popup / Popunder / Tabunder Shields (main window + same-origin/about:blank iframe realms + Navigation API)
-    const stubWindow = {
-      closed: false,
-      opener: null,
-      focus() {},
-      blur() {},
-      close() { this.closed = true; },
-      postMessage() {},
-      location: { href: "", assign() {}, replace() {} },
-    };
+    const isPlayerEl = (t) => t?.nodeType === 1 && !t.closest?.("#ayush-hls-host") && (t.tagName === "VIDEO" || t.tagName === "IFRAME" || Boolean(t.closest?.("video,.jwplayer,.jw-wrapper,[class*='jw-'],.video-js,[class*='vjs-'],.plyr,.dplayer,[id*='player'],[class*='player']")));
+    const hasMediaCtx = () => !isTop || Boolean(document.querySelector("video,.jwplayer,.video-js,.plyr,[id*='player']"));
+    const hideEl = (el) => { try { el.setAttribute("data-nesthub-shielded", "1"); el.style.setProperty("pointer-events", "none", "important"); el.style.setProperty("display", "none", "important"); } catch (_) {} };
+    const stubWin = { closed: false, opener: null, focus() {}, blur() {}, close() { this.closed = true; }, postMessage() {}, location: { href: "", assign() {}, replace() {} } };
 
     const shouldBlockOpen = (win, url, target, features) => {
-      const uStr = String(url || "");
-      if (!window.__ayushShieldOn || Date.now() < allowOpenUntil || (serverOrig && uStr.startsWith(serverOrig))) {
-        return false;
-      }
+      const u = String(url || "");
+      if (!window.__nhShield || Date.now() < allowOpenUntil || (srvOrig && u.startsWith(srvOrig))) return false;
       if (win !== window) return true;
-      const recentClick = Date.now() - lastPlayerClickAt < 4000;
-      const popupFeatures = Boolean(features && String(features).trim());
       const tLow = String(target || "").toLowerCase();
-      const newWindowTarget = !tLow || (tLow !== "_self" && tLow !== "_parent" && tLow !== "_top");
-      return !isTop || recentClick || popupFeatures || (hasMediaPageContext() && newWindowTarget);
+      return !isTop || Date.now() - lastClickAt < 4000 || Boolean(features && String(features).trim()) || (hasMediaCtx() && (!tLow || !["_self", "_parent", "_top"].includes(tLow)));
     };
 
     try {
-      if ("navigation" in window && window.navigation && window.navigation.addEventListener) {
-        window.navigation.addEventListener("navigate", (ev) => {
-          if (!window.__ayushShieldOn || !ev || !ev.cancelable) return;
-          const dest = ev.destination && ev.destination.url ? ev.destination.url : "";
-          if (!dest || (serverOrig && dest.startsWith(serverOrig))) return;
-          let crossOrigin = false;
-          try { crossOrigin = new URL(dest, location.href).origin !== location.origin; } catch (_) {}
-          if (!crossOrigin || Date.now() < allowRealNavUntil) return;
-          const recentActivity = (Date.now() - lastPlayerClickAt < 4500) || (Date.now() - lastPopupBlockAt < 4500);
-          if (!isTop || recentActivity || (hasMediaPageContext() && ev.navigationType === "replace")) {
-            ev.preventDefault();
-            emitPopup("tabunder");
-          }
-        });
-      }
+      window.navigation?.addEventListener?.("navigate", (ev) => {
+        if (!window.__nhShield || !ev?.cancelable) return;
+        const dest = ev.destination?.url || "";
+        if (!dest || (srvOrig && dest.startsWith(srvOrig))) return;
+        let cross = false; try { cross = new URL(dest, location.href).origin !== location.origin; } catch (_) {}
+        if (!cross || Date.now() < allowNavUntil) return;
+        if (!isTop || Date.now() - lastClickAt < 4500 || Date.now() - lastBlockAt < 4500 || (hasMediaCtx() && ev.navigationType === "replace")) {
+          ev.preventDefault();
+          emitPopup();
+        }
+      });
     } catch (_) {}
 
-    const patchWindowRealm = (win) => {
+    const patchRealm = (win) => {
+      try { if (!win?.Object || win.__nhPatched) return; win.__nhPatched = true; } catch { return; }
       try {
-        if (!win || !win.Object || win.__ayushRealmPatched) return;
-        win.__ayushRealmPatched = true;
-      } catch (_) { return; }
-
-      try {
-        const origOpen = win.open;
-        if (origOpen) {
-          const guardedOpen = function (url, target, features) {
-            if (shouldBlockOpen(win, url, target, features)) {
-              emitPopup(win === window ? "window.open" : "iframe.open");
-              const uStr = String(url || "");
-              if (!("navigation" in window) && (uStr === "" || uStr === location.href || !isTop)) {
-                throw new Error("Popup blocked");
-              }
-              return Object.create(stubWindow);
+        const oOpen = win.open;
+        if (oOpen) {
+          const gOpen = function (u, t, f) {
+            if (shouldBlockOpen(win, u, t, f)) {
+              emitPopup();
+              const s = String(u || "");
+              if (!("navigation" in window) && (s === "" || s === location.href || !isTop)) throw new Error("Popup blocked");
+              return Object.create(stubWin);
             }
-            return origOpen.apply(this, arguments);
+            return oOpen.apply(this, arguments);
           };
-          try { win.open = guardedOpen; } catch (_) {}
-          try { if (win.Window && win.Window.prototype) win.Window.prototype.open = guardedOpen; } catch (_) {}
+          try { win.open = gOpen; } catch (_) {}
+          try { if (win.Window?.prototype) win.Window.prototype.open = gOpen; } catch (_) {}
         }
       } catch (_) {}
-
       try {
-        if (win.HTMLAnchorElement && win.HTMLAnchorElement.prototype) {
-          const origAnchorClick = win.HTMLAnchorElement.prototype.click;
-          win.HTMLAnchorElement.prototype.click = function () {
-            if (window.__ayushShieldOn && !(this.closest && this.closest("#ayush-hls-host"))) {
-              const rect = this.getBoundingClientRect ? this.getBoundingClientRect() : { width: 0, height: 0 };
-              const hiddenOrDetached = !this.isConnected || rect.width === 0 || rect.height === 0;
+        const oAClick = win.HTMLAnchorElement?.prototype?.click;
+        if (oAClick) win.HTMLAnchorElement.prototype.click = function () {
+          if (window.__nhShield && !this.closest?.("#ayush-hls-host")) {
+            const r = this.getBoundingClientRect ? this.getBoundingClientRect() : { width: 0, height: 0 };
+            const tLow = String(this.target || "").toLowerCase();
+            let cross = false; try { cross = Boolean(this.href && new URL(this.href, location.href).origin !== location.origin); } catch (_) {}
+            if (win !== window || !this.isConnected || !r.width || !r.height || (((tLow && tLow !== "_self") || cross) && (!isTop || hasMediaCtx() || Date.now() - lastClickAt < 4000))) { emitPopup(); return; }
+          }
+          return oAClick.apply(this, arguments);
+        };
+      } catch (_) {}
+      try {
+        const oSub = win.HTMLFormElement?.prototype?.submit;
+        if (oSub) win.HTMLFormElement.prototype.submit = function () {
+          if (window.__nhShield) {
+            const tLow = String(this.target || "").toLowerCase();
+            if (win !== window || (tLow && tLow !== "_self" && (hasMediaCtx() || !isTop))) { emitPopup(); return; }
+          }
+          return oSub.apply(this, arguments);
+        };
+      } catch (_) {}
+      try {
+        const oDisp = win.EventTarget?.prototype?.dispatchEvent;
+        if (oDisp) win.EventTarget.prototype.dispatchEvent = function (ev) {
+          if (window.__nhShield && ev && !ev.isTrusted && /^(click|dblclick|mousedown|mouseup|pointerdown|pointerup|auxclick)$/i.test(ev.type || "")) {
+            if (this?.tagName === "A") {
               const tLow = String(this.target || "").toLowerCase();
-              const newTabTarget = tLow && tLow !== "_self";
-              const recentClick = Date.now() - lastPlayerClickAt < 4000;
-              let cross = false;
-              try { cross = this.href && new URL(this.href, location.href).origin !== location.origin; } catch (_) {}
-              if (win !== window || hiddenOrDetached || ((newTabTarget || cross) && (!isTop || hasMediaPageContext() || recentClick))) {
-                emitPopup("anchor.click");
-                return;
-              }
-            }
-            return origAnchorClick.apply(this, arguments);
-          };
-        }
+              if (win !== window || !this.isConnected || (tLow && tLow !== "_self")) { emitPopup(); return false; }
+            } else if (win !== window) { emitPopup(); return false; }
+          }
+          return oDisp.apply(this, arguments);
+        };
       } catch (_) {}
-
       try {
-        if (win.HTMLFormElement && win.HTMLFormElement.prototype) {
-          const origSubmit = win.HTMLFormElement.prototype.submit;
-          win.HTMLFormElement.prototype.submit = function () {
-            if (window.__ayushShieldOn) {
-              const tLow = String(this.target || "").toLowerCase();
-              if (win !== window || (tLow && tLow !== "_self" && (hasMediaPageContext() || !isTop))) {
-                emitPopup("form.submit");
-                return;
-              }
-            }
-            return origSubmit.apply(this, arguments);
-          };
-        }
+        const d = Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, "contentWindow");
+        if (d?.get && d.configurable) Object.defineProperty(win.HTMLIFrameElement.prototype, "contentWindow", {
+          configurable: true, get() { const cw = d.get.call(this); if (cw) try { patchRealm(cw); } catch (_) {} return cw; },
+        });
       } catch (_) {}
-
-      try {
-        if (win.EventTarget && win.EventTarget.prototype) {
-          const origDispatch = win.EventTarget.prototype.dispatchEvent;
-          win.EventTarget.prototype.dispatchEvent = function (ev) {
-            if (window.__ayushShieldOn && ev && !ev.isTrusted &&
-                /^(click|dblclick|mousedown|mouseup|pointerdown|pointerup|auxclick)$/i.test(ev.type || "")) {
-              if (this && this.tagName === "A") {
-                const tLow = String(this.target || "").toLowerCase();
-                if (win !== window || !this.isConnected || (tLow && tLow !== "_self")) {
-                  emitPopup("synthetic-anchor");
-                  return false;
-                }
-              } else if (win !== window) {
-                emitPopup("iframe.dispatch");
-                return false;
-              }
-            }
-            return origDispatch.apply(this, arguments);
-          };
-        }
-      } catch (_) {}
-
-      try {
-        const cwDesc = Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, "contentWindow");
-        if (cwDesc && cwDesc.get && cwDesc.configurable) {
-          Object.defineProperty(win.HTMLIFrameElement.prototype, "contentWindow", {
-            configurable: true,
-            get() {
-              const cw = cwDesc.get.call(this);
-              if (cw) try { patchWindowRealm(cw); } catch (_) {}
-              return cw;
-            },
-          });
-        }
-      } catch (_) {}
-
-      const checkNodeTree = (node) => {
-        if (!node || node.nodeType !== 1) return;
-        if (node.tagName === "IFRAME") {
-          try { patchWindowRealm(node.contentWindow); } catch (_) {}
-          try { node.addEventListener("load", () => { try { patchWindowRealm(node.contentWindow); } catch (_) {} }, true); } catch (_) {}
-        } else if (node.querySelectorAll) {
-          try {
-            node.querySelectorAll("iframe").forEach((ifr) => {
-              try { patchWindowRealm(ifr.contentWindow); } catch (_) {}
-              try { ifr.addEventListener("load", () => { try { patchWindowRealm(ifr.contentWindow); } catch (_) {} }, true); } catch (_) {}
-            });
-          } catch (_) {}
+      const checkIframes = (n) => {
+        if (!n || n.nodeType !== 1) return;
+        const list = n.tagName === "IFRAME" ? [n] : (n.querySelectorAll ? n.querySelectorAll("iframe") : []);
+        for (const f of list) {
+          try { patchRealm(f.contentWindow); } catch (_) {}
+          try { f.addEventListener("load", () => { try { patchRealm(f.contentWindow); } catch (_) {} }, true); } catch (_) {}
         }
       };
-
-      try {
-        for (const fnName of ["appendChild", "insertBefore", "replaceChild"]) {
-          const origFn = win.Node.prototype[fnName];
-          if (origFn) {
-            win.Node.prototype[fnName] = function () {
-              const res = origFn.apply(this, arguments);
-              if (arguments[0]) checkNodeTree(arguments[0]);
-              return res;
-            };
-          }
-        }
-        for (const fnName of ["append", "prepend", "after", "before", "replaceWith"]) {
-          const origFn = win.Element.prototype[fnName];
-          if (origFn) {
-            win.Element.prototype[fnName] = function () {
-              const res = origFn.apply(this, arguments);
-              for (let i = 0; i < arguments.length; i++) checkNodeTree(arguments[i]);
-              return res;
-            };
-          }
-        }
-      } catch (_) {}
-    };
-
-    patchWindowRealm(window);
-
-    const peelOverlaysAt = (cx, cy, firstTarget) => {
-      let hid = 0;
-      let cur = firstTarget && firstTarget.nodeType === 1 ? firstTarget : null;
-      for (let i = 0; i < 4 && cur && cur !== document.body; i++, cur = cur.parentElement) {
-        if (looksOverlayHijack(cur)) {
-          hideSuspectEl(cur);
-          hid++;
-        }
+      for (const fn of ["appendChild", "insertBefore", "replaceChild"]) {
+        const o = win.Node?.prototype?.[fn];
+        if (o) try { win.Node.prototype[fn] = function () { const r = o.apply(this, arguments); checkIframes(arguments[0]); return r; }; } catch (_) {}
       }
+      for (const fn of ["append", "prepend", "after", "before", "replaceWith"]) {
+        const o = win.Element?.prototype?.[fn];
+        if (o) try { win.Element.prototype[fn] = function () { const r = o.apply(this, arguments); for (let i = 0; i < arguments.length; i++) checkIframes(arguments[i]); return r; }; } catch (_) {}
+      }
+    };
+    patchRealm(window);
+
+    const peelAt = (cx, cy, first) => {
+      let hid = 0, cur = first?.nodeType === 1 ? first : null;
+      for (let i = 0; i < 4 && cur && cur !== document.body; i++, cur = cur.parentElement) if (overlayFn(cur)) { hideEl(cur); hid++; }
       if (typeof cx === "number" && typeof cy === "number" && document.elementFromPoint) {
         for (let step = 0; step < 8; step++) {
-          const topEl = document.elementFromPoint(cx, cy);
-          if (!topEl || topEl === document.body || topEl === document.documentElement) break;
-          let stepHid = false;
-          let c2 = topEl;
-          for (let j = 0; j < 4 && c2 && c2 !== document.body; j++, c2 = c2.parentElement) {
-            if (looksOverlayHijack(c2)) {
-              hideSuspectEl(c2);
-              hid++;
-              stepHid = true;
-              break;
-            }
+          const top = document.elementFromPoint(cx, cy);
+          if (!top || top === document.body || top === document.documentElement) break;
+          let hit = false;
+          for (let j = 0, c2 = top; j < 4 && c2 && c2 !== document.body; j++, c2 = c2.parentElement) {
+            if (overlayFn(c2)) { hideEl(c2); hid++; hit = true; break; }
           }
-          if (!stepHid) break;
+          if (!hit) break;
         }
       }
       return hid;
     };
 
-    const captureGuard = (ev) => {
-      if ((forwardingClick && !ev.isTrusted) || !window.__ayushShieldOn) return;
-      const path = ev.composedPath ? ev.composedPath() : [];
-      if (path.some((n) => n && n.id === "ayush-hls-host")) return;
+    const guard = (ev) => {
+      if ((fwdClick && !ev.isTrusted) || !window.__nhShield) return;
+      if ((ev.composedPath?.() || []).some((n) => n?.id === "ayush-hls-host")) return;
       const tgt = ev.target;
-      if (!ev.isTrusted && tgt && tgt.closest && tgt.closest("a[target]")) {
-        const a = tgt.closest("a[target]");
-        const tLow = String(a.target || "").toLowerCase();
-        if (tLow && tLow !== "_self") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          ev.stopImmediatePropagation();
-          emitPopup("synthetic-anchor");
-          return;
-        }
+      if (!ev.isTrusted && tgt?.closest?.("a[target]")) {
+        const tLow = String(tgt.closest("a[target]").target || "").toLowerCase();
+        if (tLow && tLow !== "_self") { ev.preventDefault(); ev.stopPropagation(); ev.stopImmediatePropagation(); emitPopup(); return; }
       }
-      if (ev.isTrusted && tgt && tgt.closest) {
-        const realAnc = tgt.closest("a[href]");
-        if (realAnc && !isLikelyPlayerEl(realAnc) && !looksOverlayHijack(realAnc) &&
-            (((realAnc.innerText || "").trim().length > 2) || realAnc.querySelector("img[src]"))) {
-          allowRealNavUntil = Date.now() + 2000;
-        }
+      if (ev.isTrusted && tgt?.closest?.("a[href]")) {
+        const a = tgt.closest("a[href]");
+        if (!isPlayerEl(a) && !overlayFn(a) && ((a.innerText || "").trim().length > 2 || a.querySelector("img[src]"))) allowNavUntil = Date.now() + 2000;
       }
-      if (isLikelyPlayerEl(tgt) || hasMediaPageContext()) {
-        lastPlayerClickAt = Date.now();
-      }
-      const cx = ev.clientX ?? (ev.changedTouches && ev.changedTouches[0] && ev.changedTouches[0].clientX);
-      const cy = ev.clientY ?? (ev.changedTouches && ev.changedTouches[0] && ev.changedTouches[0].clientY);
-      let hid = peelOverlaysAt(cx, cy, tgt);
-      if (!hid && tgt && tgt.closest && hasMediaPageContext()) {
-        const anc = tgt.closest("a[target]");
-        if (anc) {
-          const tLow = String(anc.target || "").toLowerCase();
-          if (tLow && tLow !== "_self" && (anc.innerText || "").trim().length === 0 && !anc.querySelector("img[src]")) {
-            hideSuspectEl(anc);
-            hid++;
-          }
-        }
+      if (isPlayerEl(tgt) || hasMediaCtx()) lastClickAt = Date.now();
+      const cx = ev.clientX ?? ev.changedTouches?.[0]?.clientX;
+      const cy = ev.clientY ?? ev.changedTouches?.[0]?.clientY;
+      let hid = peelAt(cx, cy, tgt);
+      if (!hid && hasMediaCtx() && tgt?.closest?.("a[target]")) {
+        const a = tgt.closest("a[target]"), tLow = String(a.target || "").toLowerCase();
+        if (tLow && tLow !== "_self" && !(a.innerText || "").trim() && !a.querySelector("img[src]")) { hideEl(a); hid++; }
       }
       if (hid > 0) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        ev.stopImmediatePropagation();
-        emitPopup("overlay");
-        lastPlayerClickAt = Date.now();
-
-        if (ev.type === "click" || ev.type === "touchend") {
-          if (typeof cx === "number" && typeof cy === "number") {
-            const under = document.elementFromPoint(cx, cy);
-            if (under && isLikelyPlayerEl(under)) {
-              if (under.tagName === "VIDEO" && (!ev.detail || ev.detail <= 1)) {
-                try { under.paused ? under.play() : under.pause(); } catch (_) {}
-              } else {
-                forwardingClick = true;
-                try { under.click(); } catch (_) {}
-                finally { forwardingClick = false; }
-              }
-            }
+        ev.preventDefault(); ev.stopPropagation(); ev.stopImmediatePropagation();
+        emitPopup(); lastClickAt = Date.now();
+        if ((ev.type === "click" || ev.type === "touchend") && typeof cx === "number" && typeof cy === "number") {
+          const under = document.elementFromPoint(cx, cy);
+          if (under && isPlayerEl(under)) {
+            if (under.tagName === "VIDEO" && (!ev.detail || ev.detail <= 1)) { try { under.paused ? under.play() : under.pause(); } catch (_) {} }
+            else { fwdClick = true; try { under.click(); } catch (_) {} finally { fwdClick = false; } }
           }
         }
       }
     };
-    ["pointerdown", "mousedown", "pointerup", "mouseup", "touchstart", "touchend", "click", "dblclick", "auxclick"].forEach((evName) => {
-      window.addEventListener(evName, captureGuard, true);
-    });
+    for (const ev of ["pointerdown", "mousedown", "pointerup", "mouseup", "touchstart", "touchend", "click", "dblclick", "auxclick"]) {
+      window.addEventListener(ev, guard, true);
+    }
 
-    // 2) Generic content sniffing for fetch & XHR
-    const sniffBuffer = (bytes, ct) => {
-      const cLow = String(ct || "").toLowerCase();
-      if (bytes && bytes.length) {
-        let s = 0;
-        while (s < bytes.length && s < 64 && bytes[s] <= 32) s++;
-        if (bytes.length - s >= 7 &&
-            bytes[s] === 0x23 && bytes[s + 1] === 0x45 && bytes[s + 2] === 0x58 &&
-            bytes[s + 3] === 0x54 && bytes[s + 4] === 0x4d && bytes[s + 5] === 0x33 && bytes[s + 6] === 0x55) {
-          return { kind: "hls", format: "hls" };
-        }
-        if (bytes.length >= 8 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
-          return { kind: "mp4", format: "mp4" };
-        }
-        if (bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
-          return { kind: "mp4", format: "webm" };
-        }
-        if (bytes.length >= 4 && bytes[0] === 0x46 && bytes[1] === 0x4c && bytes[2] === 0x56 && bytes[3] === 0x01) {
-          return { kind: "mp4", format: "flv" };
-        }
-      }
-      if (/mpegurl|x-mpegurl/i.test(cLow)) return { kind: "hls", format: "hls" };
-      if (/^video\/(mp4|webm|quicktime|x-m4v)/i.test(cLow)) return { kind: "mp4", format: cLow.split("/")[1] };
-      return null;
-    };
-
-    const looksM3u8Url = (u, ct) => /\.m3u8(\?|#|$)/i.test(u || "") || /mpegurl|x-mpegurl/i.test(ct || "");
-
-    const origFetch = window.fetch;
-    if (origFetch) {
+    // Unified fetch & XHR sniffing (supports text, arraybuffer, HLS, MP4, fMP4, MPEG-TS)
+    const isM3u8Meta = (u, ct) => /\.m3u8(\?|#|$)/i.test(u || "") || /mpegurl/i.test(ct || "");
+    const oFetch = window.fetch;
+    if (oFetch) {
       window.fetch = function (input) {
-        let reqUrl = "";
-        try {
-          reqUrl = typeof input === "string" ? input : (input && input.url) || "";
-          if (reqUrl) emit(reqUrl, "fetch");
-        } catch (_) {}
-        const p = origFetch.apply(this, arguments);
-        try {
-          p.then(async (res) => {
-            if (!res || !res.ok) return;
-            const finalUrl = res.url || reqUrl;
-            const ct = (res.headers && res.headers.get && res.headers.get("content-type")) || "";
-            const cl = Number((res.headers && res.headers.get && res.headers.get("content-length")) || "0") || 0;
-            if (/^(image|font)\//i.test(ct) || /text\/css|javascript|ecmascript/i.test(ct)) return;
-
-            if (/^video\/(mp4|webm|quicktime|x-m4v)/i.test(ct) && (!cl || cl >= 65536)) {
-              emit(finalUrl, "fetch", { contentLength: cl, contentType: ct, contentFormat: ct.split("/")[1], fromContentSniff: true });
-              return;
-            }
-            if (looksM3u8Url(finalUrl, ct)) {
-              emit(finalUrl, "fetch", { contentLength: cl, contentType: ct, detectedKind: "hls" });
-              try {
-                const txt = await res.clone().text();
-                if (txt && txt.length < 2000000) emitManifest(reqUrl || finalUrl, finalUrl, txt);
-              } catch (_) {}
-              return;
-            }
-            // Content sniff first chunk of ambiguous fetch responses (.txt, .php, octet-stream, etc.)
-            if (res.body && res.body.getReader && (!cl || cl < 2500000 || /octet-stream/i.test(ct))) {
-              try {
-                const reader = res.clone().body.getReader();
-                const first = await reader.read();
-                const val = first && first.value ? first.value : new Uint8Array(0);
-                const sniff = sniffBuffer(val, ct);
-                if (sniff && sniff.kind === "hls") {
-                  let totalLen = val.length;
-                  const chunks = [val];
-                  while (!first.done && totalLen < 1500000) {
-                    const nxt = await reader.read();
-                    if (nxt.value && nxt.value.length) {
-                      chunks.push(nxt.value);
-                      totalLen += nxt.value.length;
-                    }
-                    if (nxt.done) break;
-                  }
-                  const joined = new Uint8Array(totalLen);
-                  let off = 0;
-                  chunks.forEach((c) => { joined.set(c, off); off += c.length; });
-                  const txt = new TextDecoder("utf-8", { fatal: false }).decode(joined);
-                  if (txt && txt.trimStart().startsWith("#EXTM3U")) {
-                    emit(finalUrl || reqUrl, "fetch-sniff", { detectedKind: "hls", contentFormat: "hls" });
-                    emitManifest(reqUrl || finalUrl, finalUrl, txt);
-                  }
-                } else {
-                  try { await reader.cancel(); } catch (_) {}
-                  if (sniff && sniff.kind === "mp4" && (!cl || cl >= 65536)) {
-                    emit(finalUrl, "fetch-sniff", { detectedKind: "mp4", contentFormat: sniff.format, contentLength: cl, fromContentSniff: true });
-                  }
-                }
-              } catch (_) {}
-            }
-          }).catch(() => {});
-        } catch (_) {}
+        const reqUrl = typeof input === "string" ? input : input?.url || "";
+        if (reqUrl) emitUrl(reqUrl, "fetch");
+        const p = oFetch.apply(this, arguments);
+        p.then(async (res) => {
+          if (!res?.ok) return;
+          const finalUrl = res.url || reqUrl;
+          const ct = res.headers?.get?.("content-type") || "";
+          const cl = Number(res.headers?.get?.("content-length") || "0") || 0;
+          if (/^(image|font)\//i.test(ct) || /text\/css|javascript|ecmascript/i.test(ct)) return;
+          if (/^video\/(mp4|webm|quicktime|x-m4v)/i.test(ct) && (!cl || cl >= 65536)) {
+            emitUrl(finalUrl, "fetch", { contentLength: cl, contentFormat: ct.split("/")[1].split(";")[0], detectedKind: "mp4", fromContentSniff: true });
+            return;
+          }
+          if (isM3u8Meta(finalUrl, ct)) {
+            emitUrl(finalUrl, "fetch", { contentLength: cl, detectedKind: "hls" });
+            try { const txt = await res.clone().text(); if (txt.length < 2000000) emitM3u8(reqUrl || finalUrl, finalUrl, txt); } catch (_) {}
+            return;
+          }
+          if (res.body?.getReader && (!cl || cl < 2500000 || /octet-stream/i.test(ct))) {
+            try {
+              const reader = res.clone().body.getReader();
+              const { bytes, done } = await readHeadFn(reader, 256, 4096);
+              const sniff = sniffFn(bytes, ct);
+              if (sniff?.kind === "hls") {
+                const txt = done ? new TextDecoder("utf-8", { fatal: false }).decode(bytes) : await readFullFn(reader, bytes, 1500000);
+                if (txt.trimStart().startsWith("#EXTM3U")) { emitUrl(finalUrl || reqUrl, "fetch-sniff", { detectedKind: "hls", contentFormat: "hls" }); emitM3u8(reqUrl || finalUrl, finalUrl, txt); }
+              } else {
+                try { await reader.cancel(); } catch (_) {}
+                if (sniff?.kind === "mp4" && (!cl || cl >= 65536)) emitUrl(finalUrl, "fetch-sniff", { detectedKind: "mp4", contentFormat: sniff.format, contentLength: cl, fromContentSniff: true });
+              }
+            } catch (_) {}
+          }
+        }).catch(() => {});
         return p;
       };
     }
 
-    const origOpenXhr = XMLHttpRequest.prototype.open;
-    const origSendXhr = XMLHttpRequest.prototype.send;
-    XMLHttpRequest.prototype.open = function (method, url) {
-      try {
-        if (url) {
-          const abs = new URL(url, location.href).href;
-          this.__ayushUrl = abs;
-          emit(abs, "xhr");
-        }
-      } catch (_) {}
-      return origOpenXhr.apply(this, arguments);
+    const oOpen = XMLHttpRequest.prototype.open, oSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function (_m, url) {
+      try { if (url) { this.__nhUrl = new URL(url, location.href).href; emitUrl(this.__nhUrl, "xhr"); } } catch (_) {}
+      return oOpen.apply(this, arguments);
     };
     XMLHttpRequest.prototype.send = function () {
-      try {
-        if (!this.__ayushLoadHooked) {
-          this.__ayushLoadHooked = true;
-          this.addEventListener("load", () => {
-            try {
-              if (this.status < 200 || this.status >= 300) return;
-              const finalUrl = this.responseURL || this.__ayushUrl || "";
-              const ct = this.getResponseHeader ? (this.getResponseHeader("content-type") || "") : "";
-              const cl = Number(this.getResponseHeader ? (this.getResponseHeader("content-length") || "0") : "0") || 0;
-              if ((!this.responseType || this.responseType === "text") && typeof this.responseText === "string") {
-                if (looksM3u8Url(finalUrl, ct) || this.responseText.trimStart().startsWith("#EXTM3U")) {
-                  emit(finalUrl || this.__ayushUrl, "xhr", { detectedKind: "hls", contentFormat: "hls" });
-                  emitManifest(this.__ayushUrl || finalUrl, finalUrl, this.responseText);
-                  return;
-                }
+      if (!this.__nhHooked) {
+        this.__nhHooked = true;
+        this.addEventListener("load", () => {
+          try {
+            if (this.status < 200 || this.status >= 300) return;
+            const finalUrl = this.responseURL || this.__nhUrl || "";
+            const ct = this.getResponseHeader?.("content-type") || "";
+            const cl = Number(this.getResponseHeader?.("content-length") || "0") || 0;
+            if ((!this.responseType || this.responseType === "text") && typeof this.responseText === "string") {
+              if (isM3u8Meta(finalUrl, ct) || this.responseText.trimStart().startsWith("#EXTM3U")) {
+                emitUrl(finalUrl, "xhr", { detectedKind: "hls", contentFormat: "hls" });
+                emitM3u8(this.__nhUrl || finalUrl, finalUrl, this.responseText);
+                return;
               }
-              if (/^video\/(mp4|webm|quicktime|x-m4v)/i.test(ct) && (!cl || cl >= 65536)) {
-                emit(finalUrl, "xhr", { detectedKind: "mp4", contentFormat: ct.split("/")[1], contentLength: cl, fromContentSniff: true });
+            } else if (this.responseType === "arraybuffer" && this.response) {
+              const sniff = sniffFn(new Uint8Array(this.response, 0, Math.min(this.response.byteLength, 4096)), ct);
+              if (sniff?.kind === "hls") {
+                const txt = new TextDecoder("utf-8", { fatal: false }).decode(this.response);
+                if (txt.trimStart().startsWith("#EXTM3U")) { emitUrl(finalUrl, "xhr-ab", { detectedKind: "hls", contentFormat: "hls" }); emitM3u8(this.__nhUrl || finalUrl, finalUrl, txt); return; }
+              } else if (sniff?.kind === "mp4" && (!cl || cl >= 65536)) {
+                emitUrl(finalUrl, "xhr-ab", { detectedKind: "mp4", contentFormat: sniff.format, contentLength: cl || this.response.byteLength, fromContentSniff: true });
+                return;
               }
-            } catch (_) {}
-          });
-        }
-      } catch (_) {}
-      return origSendXhr.apply(this, arguments);
-    };
-
-    const origCreateElement = document.createElement;
-    document.createElement = function (tag) {
-      const el = origCreateElement.apply(this, arguments);
-      if (typeof tag === "string" && tag.toLowerCase() === "video") {
-        try {
-          const watch = () => {
-            if (el.currentSrc || el.src) emit(el.currentSrc || el.src, "createVideo");
-            el.querySelectorAll("source").forEach((srcEl) => {
-              if (srcEl.src) emit(srcEl.src, "createSource");
-            });
-          };
-          new MutationObserver(watch).observe(el, { attributes: true, attributeFilter: ["src"], childList: true, subtree: true });
-          el.addEventListener("loadedmetadata", watch);
-        } catch (_) {}
+            }
+            if (/^video\/(mp4|webm|quicktime|x-m4v)/i.test(ct) && (!cl || cl >= 65536)) {
+              emitUrl(finalUrl, "xhr", { detectedKind: "mp4", contentFormat: ct.split("/")[1].split(";")[0], contentLength: cl, fromContentSniff: true });
+            }
+          } catch (_) {}
+        });
       }
-      return el;
+      return oSend.apply(this, arguments);
     };
-    document.createElement.toString = () => "function () { [native code] }";
   }
 
   function injectPageHooks() {
     try {
       const s = document.createElement("script");
-      s.textContent = `(${pageWorldHookBootstrap.toString()})(${JSON.stringify({
-        shieldOn: shieldEnabled,
-        serverOrigin: SERVER_ORIGIN,
-        isTopFrame,
-      })});`;
+      const cfg = JSON.stringify({ shieldOn: shieldEnabled, serverOrigin: SERVER_ORIGIN, isTopFrame });
+      s.textContent = `(${pageHook.toString()})(${cfg},${sniffBytes.toString()},${isHijackOverlay.toString()},${readStreamBytes.toString()},${readFullFromReader.toString()});`;
       (document.head || document.documentElement).appendChild(s);
       s.remove();
     } catch (_) {}
   }
 
-  function observeVideoElement(videoEl) {
-    if (!videoEl || videoEl.__ayushObserved) return;
-    videoEl.__ayushObserved = true;
-
-    const inspectVideo = () => {
+  // --- 4. DOM/Perf scanner & detector lifecycle ---
+  function observeVideo(v) {
+    if (!v || v.__nhObs) return;
+    v.__nhObs = true;
+    const check = () => {
       if (!authToken) return;
-      const direct = videoEl.currentSrc || videoEl.src || videoEl.getAttribute("src");
-      if (direct) {
-        const k = classifyMediaUrl(resolveAbsUrl(direct));
-        if (k) reportStream(direct, "videoTag", k);
-      }
-      videoEl.querySelectorAll("source").forEach((srcEl) => {
-        const s = srcEl.src || srcEl.getAttribute("src");
-        if (s) reportStream(s, "sourceTag");
-      });
+      const d = v.currentSrc || v.src || v.getAttribute("src");
+      if (d) { const k = classifyUrl(resolveAbs(d)); if (k) reportStream(d, "videoTag", k); }
+      for (const s of v.querySelectorAll("source")) { const u = s.src || s.getAttribute("src"); if (u) reportStream(u, "sourceTag"); }
     };
-
     try {
-      new MutationObserver(inspectVideo).observe(videoEl, {
-        attributes: true,
-        attributeFilter: ["src"],
-        childList: true,
-        subtree: true,
-      });
-      videoEl.addEventListener("loadedmetadata", inspectVideo);
+      new MutationObserver(check).observe(v, { attributes: true, attributeFilter: ["src"], childList: true, subtree: true });
+      v.addEventListener("loadedmetadata", check);
     } catch (_) {}
-    inspectVideo();
+    check();
   }
-
   function scanFrame() {
     if (!authToken) return;
-    if (shieldEnabled) sweepHijackOverlaysDom();
+    if (shieldEnabled) sweepOverlays();
+    const pageSlug = extractAbyssSlug(location.href);
+    if (pageSlug) reportStream(`https://abyssplayer.com/?v=${pageSlug}`, "abyss-page", "abyss", { abyssSlug: pageSlug });
     try {
-      document.querySelectorAll("video").forEach(observeVideoElement);
-      document.querySelectorAll("video source, audio source").forEach((el) => {
-        const s = el.src || el.getAttribute("src");
-        if (s) reportStream(s, "sourceTag");
-      });
-      document.querySelectorAll('a[href^="magnet:"], a[href*=".torrent"], a[href*=".metalink"], a[href*=".meta4"]').forEach((a) => {
+      for (const ifr of document.querySelectorAll("iframe")) {
+        const slug = extractAbyssSlug(ifr.currentSrc || ifr.src || ifr.getAttribute("src") || "");
+        if (slug) reportStream(`https://abyssplayer.com/?v=${slug}`, "abyss-iframe", "abyss", { abyssSlug: slug });
+      }
+      document.querySelectorAll("video").forEach(observeVideo);
+      for (const s of document.querySelectorAll("video source,audio source")) { const u = s.src || s.getAttribute("src"); if (u) reportStream(u, "sourceTag"); }
+      for (const a of document.querySelectorAll('a[href^="magnet:"],a[href*=".torrent"],a[href*=".metalink"],a[href*=".meta4"]')) {
         const href = a.getAttribute("href") || a.href;
-        if (href && classifyMediaUrl(resolveAbsUrl(href)) === "torrent") {
-          reportStream(href, "link", "torrent", { contentFormat: /^magnet:/i.test(href) ? "magnet" : "torrent" });
-        }
-      });
+        if (classifyUrl(resolveAbs(href)) === "torrent") reportStream(href, "link", "torrent", { contentFormat: /^magnet:/i.test(href) ? "magnet" : "torrent" });
+      }
     } catch (_) {}
-    try {
-      performance.getEntriesByType("resource").forEach((entry) => {
-        reportStream(entry.name, entry.initiatorType || "perf");
-      });
-    } catch (_) {}
-    scanInlineCandidates();
+    try { for (const e of performance.getEntriesByType("resource")) reportStream(e.name, e.initiatorType || "perf"); } catch (_) {}
+    scanInline();
   }
-
-  let burstTimer = null;
-  let burstStopTimer = null;
-  function startBurstScan(durationMs = 20000) {
+  function startBurst(ms = 20000) {
     if (!authToken) return;
     scanFrame();
     if (burstTimer) clearInterval(burstTimer);
     if (burstStopTimer) clearTimeout(burstStopTimer);
-    burstTimer = setInterval(scanFrame, 1200);
-    burstStopTimer = setTimeout(() => {
-      if (burstTimer) clearInterval(burstTimer);
-      burstTimer = null;
-    }, durationMs);
+    burstTimer = setInterval(scanFrame, 1500);
+    burstStopTimer = setTimeout(() => { if (burstTimer) clearInterval(burstTimer); burstTimer = null; }, ms);
   }
+  const HOST_PROPS = [
+    ["all", "initial"], ["position", "fixed"],
+    ["top", "calc(12px + env(safe-area-inset-top, 0px))"],
+    ["right", "calc(12px + env(safe-area-inset-right, 0px))"],
+    ["bottom", "auto"], ["left", "auto"], ["z-index", "2147483647"],
+    ["display", "block"], ["visibility", "visible"], ["opacity", "1"], ["pointer-events", "auto"],
+    ["width", "auto"], ["height", "auto"], ["min-width", "0"], ["min-height", "0"],
+    ["max-width", "none"], ["max-height", "none"], ["margin", "0"], ["padding", "0"], ["border", "0"],
+    ["background", "transparent"], ["transform", "none"], ["filter", "none"],
+    ["backdrop-filter", "none"], ["-webkit-backdrop-filter", "none"],
+    ["clip-path", "none"], ["clip", "auto"], ["contain", "none"], ["overflow", "visible"],
+    ["direction", "ltr"], ["color-scheme", "dark"],
+    ["font-family", "-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',sans-serif"],
+    ["font-size", "13px"], ["line-height", "1.2"], ["-webkit-font-smoothing", "antialiased"],
+  ];
+  const HOST_CHECKS = [["position", "fixed"], ["display", "block"], ["visibility", "visible"], ["opacity", "1"], ["pointer-events", "auto"], ["bottom", "auto"], ["left", "auto"], ["z-index", "2147483647"], ["transform", "none"]];
+  const UI_CSS = `
+    :host{all:initial !important;position:fixed !important;top:calc(12px + env(safe-area-inset-top,0px)) !important;right:calc(12px + env(safe-area-inset-right,0px)) !important;bottom:auto !important;left:auto !important;z-index:2147483647 !important;display:block !important;visibility:visible !important;opacity:1 !important;pointer-events:auto !important;transform:none !important;filter:none !important;contain:none !important;overflow:visible !important;direction:ltr !important;color-scheme:dark !important;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',sans-serif !important}
+    *{box-sizing:border-box}button,select{font-family:inherit;-webkit-tap-highlight-color:transparent}
+    .pill{display:inline-flex;align-items:center;gap:7px;min-height:40px;padding:0 13px;border-radius:999px;background:rgba(18,24,33,.94);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);color:#EDF2F7;border:1px solid #36465C;box-shadow:0 10px 28px rgba(0,0,0,.45);font-size:12.5px;font-weight:600;cursor:pointer;touch-action:manipulation;white-space:nowrap}
+    .pill:hover{border-color:#2D9CDB}.pill.quiet{opacity:.9}.pill.quiet:hover{opacity:1}.pill.locked{border-color:rgba(224,159,62,.6);color:#FFE2B5}.pill-dot{width:8px;height:8px;border-radius:999px;background:#E09F3E}
+    .pill-count{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 6px;border-radius:999px;background:#2D9CDB;color:#07131D;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums}.pill-count.ok{background:#2EB872}
+    .scrim{position:fixed;inset:0;background:rgba(7,10,15,.52);-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);z-index:1;overscroll-behavior:contain;touch-action:none}
+    .panel{position:fixed;top:calc(12px + env(safe-area-inset-top,0px));right:calc(12px + env(safe-area-inset-right,0px));z-index:2;width:430px;max-width:calc(100vw - 24px - env(safe-area-inset-left,0px) - env(safe-area-inset-right,0px));max-height:min(calc(100dvh - 24px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px)),720px);display:flex;flex-direction:column;background:#0B0F14;color:#EDF2F7;border:1px solid #263242;border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,.68);overflow:hidden;overscroll-behavior:contain}
+    @media(max-width:520px){.panel{top:calc(10px + env(safe-area-inset-top,0px));left:calc(10px + env(safe-area-inset-left,0px));right:calc(10px + env(safe-area-inset-right,0px));width:auto;max-width:none;max-height:calc(100dvh - 20px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px))}}
+    .head,.foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 13px;background:#121821;flex-shrink:0}.head{border-bottom:1px solid #263242}.foot{border-top:1px solid #263242;padding:8px 13px}
+    .brand{display:flex;align-items:center;gap:8px;min-width:0}.title{font-size:14px;font-weight:600}.sub,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;color:#6C7A8E}
+    .row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.toolbar{display:flex;flex-direction:column;gap:6px;padding:8px 13px;background:#0E131A;border-bottom:1px solid #263242;flex-shrink:0}
+    .tabs{display:inline-flex;align-items:center;gap:3px;padding:3px;border-radius:8px;background:#18202C;border:1px solid #263242;flex-wrap:wrap}
+    .ftab,.tbtn,.mini{border:1px solid transparent;border-radius:6px;background:transparent;color:#9AA6B8;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;font-weight:600;cursor:pointer;padding:4px 8px}
+    .ftab.active{background:#1E2937;color:#EDF2F7;border-color:#36465C}.tbtn,.mini{background:#18202C;border-color:#263242}.tbtn.blue{background:rgba(45,156,219,.16);border-color:rgba(45,156,219,.5);color:#8CCDEE}.tbtn.green{background:rgba(46,184,114,.15);border-color:rgba(46,184,114,.45);color:#6EE7B7}
+    .link{background:none;border:0;padding:0;color:#8CCDEE;font:inherit;cursor:pointer;text-decoration:underline;font-size:10.5px}
+    .body{flex:1 1 auto;min-height:0;padding:12px;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;touch-action:pan-y;display:flex;flex-direction:column;gap:10px}
+    .btn,.ibtn{display:inline-flex;align-items:center;justify-content:center;gap:5px;border-radius:8px;cursor:pointer;text-decoration:none;white-space:nowrap;font-weight:600}
+    .btn{height:36px;padding:0 11px;background:#2D9CDB;color:#07131D;border:1px solid transparent;font-size:12.5px;flex:1 1 auto}.btn.sec{background:#18202C;color:#EDF2F7;border-color:#263242}
+    .ibtn{min-width:32px;min-height:32px;padding:0 8px;background:#18202C;color:#9AA6B8;border:1px solid #263242;font-size:12px}.ibtn:hover,.btn.sec:hover,.mini:hover{color:#EDF2F7;border-color:#36465C}
+    .card{background:#121821;border:1px solid #263242;border-radius:10px;padding:11px;display:flex;flex-direction:column;gap:8px}.card.filt{opacity:.66;border-style:dashed}
+    .badges{display:flex;align-items:center;gap:5px;min-width:0;flex:1 1 auto;flex-wrap:wrap}.tag{padding:2px 7px;border-radius:999px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;font-weight:600;background:rgba(45,156,219,.14);border:1px solid rgba(45,156,219,.4);color:#2D9CDB}
+    .tag.g{background:#10291D;border-color:rgba(46,184,114,.4);color:#6EE7B7}.tag.a{background:rgba(168,85,247,.16);border-color:rgba(168,85,247,.48);color:#D8B4FE}.tag.w{background:rgba(224,159,62,.15);border-color:rgba(224,159,62,.45);color:#FCD34D}.tag.b{background:rgba(224,90,90,.16);border-color:rgba(224,90,90,.48);color:#FCA5A5}.tag.s{background:#18202C;border-color:#36465C;color:#CBD5E1}
+    .stitle{font-size:13px;font-weight:700;overflow-wrap:anywhere}.surl{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;line-height:1.4;color:#CBD5E1;background:#18202C;border:1px solid #263242;border-radius:7px;padding:6px 8px;overflow-wrap:anywhere;word-break:break-all;user-select:all;-webkit-user-select:all}
+    select{height:36px;padding:0 8px;border-radius:8px;background:#18202C;color:#EDF2F7;border:1px solid #36465C;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;font-weight:600}
+    .vgrid{display:flex;flex-wrap:wrap;gap:5px}.vgrid:empty{display:none}.vbtn{padding:4px 9px;border-radius:7px;background:#18202C;color:#EDF2F7;border:1px solid #36465C;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;cursor:pointer}.vbtn.active{background:rgba(45,156,219,.2);border-color:#2D9CDB}
+    .msg{font-size:11.5px;color:#9AA6B8}.msg:empty{display:none}.msg.ok{color:#2EB872}.msg.err{color:#FCA5A5}
+    .empty,.note{padding:14px;text-align:center;color:#9AA6B8;background:#121821;border:1px dashed #263242;border-radius:10px;font-size:12.5px}.note{text-align:left;border-style:solid;background:#18202C}
+    .dlg-bg{position:absolute;inset:0;z-index:20;background:rgba(7,10,15,.8);display:flex;align-items:center;justify-content:center;padding:14px}
+    .dlg{width:100%;max-width:380px;background:#121821;border:1px solid #36465C;border-radius:12px;padding:13px;display:flex;flex-direction:column;gap:9px}
+    .dlg-in{flex:1 1 auto;min-width:0;height:36px;padding:0 10px;border-radius:8px;background:#18202C;color:#EDF2F7;border:1px solid #36465C;font-size:13px;outline:none}.dlg-in:focus{border-color:#2D9CDB}
+    .chip{padding:4px 7px;border-radius:6px;background:#18202C;border:1px solid #263242;color:#CBD5E1;font-size:11px;cursor:pointer;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .wg{color:#8CCDEE;font-size:12px;text-decoration:none;font-weight:500}.wg:hover{text-decoration:underline}
+  `;
 
-  async function browserFetchText(url) {
-    for (const creds of ["include", "omit"]) {
-      try {
-        const r = await fetch(url, { credentials: creds, mode: "cors" });
-        if (r.ok) {
-          const text = await r.text();
-          if (text && text.trimStart().startsWith("#EXTM3U")) {
-            return { finalUrl: r.url || url, text };
-          }
-        }
-      } catch (_) {}
-    }
-    return null;
-  }
-
-  // Client-side Range probe fallback for IP-locked HLS playlists when VM1 gets 403
-  async function probeClientSegmentsHealth(playlistUrl, playlistText, encrypted, headers) {
-    const segUrls = [];
-    const base = playlistUrl;
-    for (const raw of String(playlistText || "").split(/\r?\n/)) {
-      const line = raw.trim();
-      if (!line || line.startsWith("#")) continue;
-      try { segUrls.push(new URL(line, base).href); } catch (_) {}
-    }
-    if (!segUrls.length) return null;
-    const n = segUrls.length;
-    const idxs = [...new Set([0, 1, 2, Math.floor(n / 4), Math.floor(n / 2)].filter((i) => i < n))];
-    let probed = 0, healthy = 0, broken = 0;
-    const sizes = [];
-    let detectedFmt = null;
-    await Promise.all(idxs.map(async (i) => {
-      const u = segUrls[i];
-      let st = 0;
-      let bytes = new Uint8Array(0);
-      let reportedSize = 0;
-      try {
-        const sameOrigSeg = deriveOrigin(u) === location.origin;
-        const res = await fetch(u, {
-          method: "GET",
-          mode: "cors",
-          headers: sameOrigSeg ? { Range: "bytes=0-4095" } : undefined,
-        });
-        st = res.status;
-        if (res.ok && res.body && res.body.getReader) {
-          const cr = res.headers.get("content-range") || "";
-          const cm = cr.match(/\/(\d+)\s*$/);
-          reportedSize = cm ? Number(cm[1]) : (Number(res.headers.get("content-length") || "0") || 0);
-          const rd = res.body.getReader();
-          while (bytes.length < 4096) {
-            const { value, done } = await rd.read();
-            if (value && value.length) {
-              const nxt = new Uint8Array(bytes.length + value.length);
-              nxt.set(bytes, 0);
-              nxt.set(value, bytes.length);
-              bytes = nxt;
-            }
-            if (done || bytes.length >= 2048) break;
-          }
-          try { await rd.cancel(); } catch (_) {}
-        }
-      } catch (_) {
-        try {
-          const gm = await gmRequest({ method: "GET", url: u, headers: { ...headers, Range: "bytes=0-4095" }, responseType: "arraybuffer", timeout: 8000 });
-          st = gm.status;
-          if (gm.status >= 200 && gm.status < 300) {
-            bytes = gm.response ? new Uint8Array(gm.response) : new Uint8Array(0);
-            const hdrs = String(gm.responseHeaders || "");
-            const cm = hdrs.match(/^content-range:\s*bytes\s+\d+-\d+\/(\d+)/im);
-            const clm = hdrs.match(/^content-length:\s*(\d+)/im);
-            reportedSize = cm ? Number(cm[1]) : (clm ? Number(clm[1]) : 0);
-          }
-        } catch (_) {}
-      }
-      if (!st) return;
-      probed++;
-      if (st < 200 || st >= 300) {
-        broken++;
-        return;
-      }
-      const sniff = sniffBytesContent(bytes);
-      const sz = reportedSize || bytes.length;
-      if (encrypted) {
-        if ((sniff && ["html", "json", "image"].includes(sniff.kind)) || sz <= 256) {
-          broken++;
-        } else {
-          healthy++;
-          detectedFmt = "hls-aes128";
-          if (sz > 256) sizes.push(sz);
-        }
-      } else if (sniff && ["image", "html", "json"].includes(sniff.kind)) {
-        broken++;
-      } else if (bytes.length <= 256 || sz <= 256) {
-        broken++;
-      } else {
-        healthy++;
-        if (sniff && sniff.format) detectedFmt = sniff.format;
-        if (sz > 256) sizes.push(sz);
-      }
-    }));
-
-    if (probed === 0) return null;
-    let health_status = "healthy";
-    let health_note = `${healthy}/${probed} segments verified (browser)`;
-    if (healthy === 0 || broken * 3 >= probed) {
-      health_status = "broken";
-      health_note = `${broken}/${probed} segments broken`;
-    } else if (broken > 0) {
-      health_status = "degraded";
-      health_note = `${healthy}/${probed} healthy, ${broken} broken`;
-    }
-    const estimated_bytes = sizes.length ? Math.round((sizes.reduce((a, b) => a + b, 0) / sizes.length) * n) : null;
-    return {
-      estimated_bytes,
-      content_format: detectedFmt,
-      health_status,
-      health_note,
-      segments_probed: probed,
-      segments_healthy: healthy,
-      segments_broken: broken,
-    };
+  function getMount() {
+    const fs = document.fullscreenElement || document.webkitFullscreenElement;
+    return fs && fs.nodeType === 1 && !/^(VIDEO|AUDIO|IFRAME|IMG|CANVAS|INPUT|SELECT|TEXTAREA|SVG)$/i.test(fs.tagName) ? fs : (document.documentElement || document.body);
   }
 
   function startDetector() {
     if (detectorStarted || !authToken) return;
     detectorStarted = true;
-
     injectPageHooks();
-    window.addEventListener("__ayush_hls_url", (ev) => {
-      if (ev.detail && ev.detail.url) {
-        const m = ev.detail.meta || null;
-        reportStream(ev.detail.url, ev.detail.src || "net", m && m.detectedKind ? m.detectedKind : null, m);
+    window.addEventListener("__nh_url", (ev) => { const d = ev.detail; if (d?.url) reportStream(d.url, d.src || "net", d.meta?.detectedKind || null, d.meta); });
+    window.addEventListener("__nh_m3u8", (ev) => {
+      const d = ev.detail; if (!d?.url || !d.text) return;
+      const abs = resolveAbs(d.url); if (!abs) return;
+      reportStream(abs, "manifest", "hls", { contentFormat: "hls" });
+      cacheManifest(abs, resolveAbs(d.finalUrl) || abs, d.text, location.href);
+    });
+    window.addEventListener("__nh_popup", reportPopup);
+    try {
+      if ("PerformanceObserver" in window) {
+        new PerformanceObserver((list) => { for (const e of list.getEntries()) reportStream(e.name, e.initiatorType || "perf"); }).observe({ entryTypes: ["resource"] });
       }
-    });
-    window.addEventListener("__ayush_hls_manifest", (ev) => {
-      if (ev.detail && ev.detail.url && ev.detail.text) {
-        const abs = resolveAbsUrl(ev.detail.url);
-        const absFinal = resolveAbsUrl(ev.detail.finalUrl || ev.detail.url) || abs;
-        if (abs) {
-          reportStream(abs, "manifest", "hls", { contentFormat: "hls" });
-          cacheManifest(abs, absFinal, ev.detail.text, location.href);
-        }
-      }
-    });
-    window.addEventListener("__ayush_hls_popup", (ev) => {
-      reportPopupBlocked(ev.detail && ev.detail.reason);
-    });
-
-    if ("PerformanceObserver" in window) {
-      try {
-        const po = new PerformanceObserver((list) => {
-          for (const e of list.getEntries()) {
-            reportStream(e.name, e.initiatorType || "perf");
-          }
-        });
-        po.observe({ entryTypes: ["resource"] });
-      } catch (_) {}
-    }
-
+    } catch (_) {}
     const onReady = () => {
       try {
-        new MutationObserver((mutations) => {
-          let sawNewNodes = false;
-          for (const m of mutations) {
-            for (const node of m.addedNodes) {
-              if (node && node.nodeType === 1) {
-                sawNewNodes = true;
-                if (node.tagName === "VIDEO") observeVideoElement(node);
-                else if (node.querySelectorAll) node.querySelectorAll("video").forEach(observeVideoElement);
-              }
-            }
+        new MutationObserver((muts) => {
+          let added = false;
+          for (const m of muts) for (const n of m.addedNodes) {
+            if (n?.nodeType !== 1) continue;
+            added = true;
+            if (n.tagName === "VIDEO") observeVideo(n);
+            else n.querySelectorAll?.("video").forEach(observeVideo);
           }
-          if (sawNewNodes && shieldEnabled) sweepHijackOverlaysDom();
+          if (added && shieldEnabled) sweepOverlays();
         }).observe(document.documentElement, { childList: true, subtree: true });
       } catch (_) {}
-
-      startBurstScan(20000);
-      setInterval(() => {
-        if (shieldEnabled) sweepHijackOverlaysDom();
-      }, 1200);
+      startBurst(20000);
+      setInterval(() => { if (shieldEnabled) sweepOverlays(); }, 2000);
     };
+    window.addEventListener("touchend", () => setTimeout(() => {
+      startBurst(15000);
+      if (!isTopFrame) try { window.top.postMessage({ action: MSG.TOUCH }, "*"); } catch (_) {}
+    }, 120), { passive: true, capture: true });
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", onReady, { once: true });
+    else onReady();
+  }
 
-    window.addEventListener(
-      "touchend",
-      () => {
-        setTimeout(() => {
-          startBurstScan(15000);
-          if (!isTopFrame) {
-            try { window.top.postMessage({ action: MSG_TOUCH }, "*"); } catch (_) {}
-          }
-        }, 120);
-      },
-      { passive: true, capture: true }
-    );
-
-    if (document.readyState === "loading") {
-      document.addEventListener("DOMContentLoaded", onReady, { once: true });
-    } else {
-      onReady();
+  // --- Cross-frame message bridge ---
+  async function browserFetchM3u8(url) {
+    for (const creds of ["include", "omit"]) {
+      try {
+        const r = await fetchTimeout(url, { credentials: creds, mode: "cors" }, 8000);
+        if (r.ok) { const text = await r.text(); if (text.trimStart().startsWith("#EXTM3U")) return { finalUrl: r.url || url, text }; }
+      } catch (_) {}
     }
+    return null;
   }
-
-  // Message bridge between frames
-  if (isTopFrame) {
-    window.addEventListener("message", (ev) => {
-      if (!ev.data) return;
-      if (ev.data.action === MSG_FOUND && ev.data.entry && authToken) {
-        const e = ev.data.entry;
-        if (e.url) {
-          const existing = detectedUrls.get(e.url);
-          if (!existing) {
-            e.title = resolveBestStreamTitle(e);
-            detectedUrls.set(e.url, e);
-            if (e.kind !== "torrent") scheduleSmartInspect(e);
-            requestRenderUi();
-          } else {
-            if (e.fileSize && !existing.fileSize) existing.fileSize = e.fileSize;
-            if (!existing.customName && (!existing.title || isGenericTitle(existing.title))) {
-              existing.title = resolveBestStreamTitle(existing);
-            }
-          }
+  window.addEventListener("message", async (ev) => {
+    const d = ev.data;
+    if (!d?.action) return;
+    if (isTopFrame) {
+      if (d.action === MSG.FOUND && d.entry?.url && authToken) {
+        const e = d.entry, ex = detected.get(e.url);
+        if (!ex) { e.title = bestTitle(e); detected.set(e.url, e); if (e.kind !== "torrent") scheduleInspect(e); scheduleRender(); }
+        else {
+          if (e.fileSize && !ex.fileSize) ex.fileSize = e.fileSize;
+          if (!ex.customName && (!ex.title || isGenericTitle(ex.title))) ex.title = bestTitle(ex);
         }
-      } else if (ev.data.action === MSG_MANIFEST && ev.data.manifest && authToken) {
-        const m = ev.data.manifest;
-        if (m.url && m.text) {
-          manifestCache.set(m.url, m);
-          if (m.finalUrl && m.finalUrl !== m.url) manifestCache.set(m.finalUrl, m);
-        }
-      } else if (ev.data.action === MSG_POPUP) {
-        popupsBlockedCount++;
-        requestRenderUi();
-      } else if (ev.data.action === MSG_TOUCH && authToken) {
-        startBurstScan(15000);
-      } else if (ev.data.action === MSG_FETCH_RES && ev.data.reqId) {
-        const cb = pendingFetchCallbacks.get(ev.data.reqId);
-        if (cb) {
-          pendingFetchCallbacks.delete(ev.data.reqId);
-          cb(ev.data.payload || null);
-        }
+      } else if (d.action === MSG.MANIFEST && d.manifest?.url && d.manifest.text && authToken) {
+        manifestCache.set(d.manifest.url, d.manifest);
+        if (d.manifest.finalUrl) manifestCache.set(d.manifest.finalUrl, d.manifest);
+      } else if (d.action === MSG.POPUP) { popupsBlockedCount++; updateHeaderStats(); }
+      else if (d.action === MSG.TOUCH && authToken) startBurst(15000);
+      else if (d.action === MSG.FETCH_RES && d.reqId) { const cb = pendingFetches.get(d.reqId); if (cb) { pendingFetches.delete(d.reqId); cb(d.payload || null); } }
+    } else if (authToken) {
+      if (d.action === MSG.TOUCH) startBurst(15000);
+      else if (d.action === MSG.SHIELD) { shieldEnabled = Boolean(d.enabled); window.dispatchEvent(new CustomEvent("__nh_shield_set", { detail: shieldEnabled })); }
+      else if (d.action === MSG.FETCH_REQ && d.reqId && d.url && (!d.targetFrameId || d.targetFrameId === FRAME_ID) && localSeen.has(d.url)) {
+        try { window.top.postMessage({ action: MSG.FETCH_RES, reqId: d.reqId, payload: await browserFetchM3u8(d.url) }, "*"); } catch (_) {}
       }
-    });
-  } else {
-    window.addEventListener("message", async (ev) => {
-      if (!ev.data || !authToken) return;
-      if (ev.data.action === MSG_TOUCH) {
-        startBurstScan(15000);
-      } else if (ev.data.action === MSG_SHIELD) {
-        shieldEnabled = Boolean(ev.data.enabled);
-        window.dispatchEvent(new CustomEvent("__ayush_shield_set", { detail: shieldEnabled }));
-      } else if (ev.data.action === MSG_FETCH_REQ && ev.data.reqId && ev.data.url) {
-        if (ev.data.targetFrameId && ev.data.targetFrameId !== FRAME_ID) return;
-        if (!localDetectedHere.has(ev.data.url)) return;
-        const fetched = await browserFetchText(ev.data.url);
-        try {
-          window.top.postMessage({ action: MSG_FETCH_RES, reqId: ev.data.reqId, payload: fetched }, "*");
-        } catch (_) {}
-      }
-    });
-  }
+    }
+  });
 
-  if (authToken) {
-    startDetector();
-  }
-
+  if (authToken) startDetector();
   if (!hasSyncGm || !authToken) {
-    const [t, sh, sm] = await Promise.all([
-      GM.getValue(TOKEN_KEY, ""),
-      GM.getValue(SHIELD_KEY, true),
-      GM.getValue(SMART_KEY, true),
-    ]);
-    authToken = String(t || "");
-    shieldEnabled = sh !== false;
-    smartFilterEnabled = sm !== false;
-    window.dispatchEvent(new CustomEvent("__ayush_shield_set", { detail: shieldEnabled }));
-    if (authToken && !detectorStarted) {
-      startDetector();
-    }
+    const [t, sh, sm] = await Promise.all([gmGet(TOKEN_KEY, ""), gmGet(SHIELD_KEY, true), gmGet(SMART_KEY, true)]);
+    authToken = String(t || ""); shieldEnabled = sh !== false; smartFilterEnabled = sm !== false;
+    window.dispatchEvent(new CustomEvent("__nh_shield_set", { detail: shieldEnabled }));
+    if (authToken && !detectorStarted) startDetector();
   }
-
-  // 3. Top-frame floating Shadow-DOM UI
   if (!isTopFrame) return;
 
-  let panelOpen = false;
-  let streamFilter = "all"; // "all" | "hls" | "mp4"
-  let hostEl = null;
-  let shadow = null;
-
-  function openExternalSafely(url) {
-    try { window.dispatchEvent(new CustomEvent("__ayush_allow_open_once")); } catch (_) {}
-    window.open(url, "_blank");
-  }
-
-  function ensureUi() {
-    if (hostEl || !document.body) return;
-    hostEl = document.createElement("div");
-    hostEl.id = "ayush-hls-host";
-    hostEl.style.cssText =
-      "position:fixed;bottom:calc(18px + env(safe-area-inset-bottom, 0px));right:16px;z-index:2147483647;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',sans-serif;-webkit-font-smoothing:antialiased;";
-    shadow = hostEl.attachShadow({ mode: "open" });
-    document.body.appendChild(hostEl);
-
-    let startX = 0, startY = 0, origLeft = 0, origTop = 0, dragging = false;
-    hostEl.addEventListener("touchstart", (e) => {
-      if (panelOpen || !e.touches.length) return;
-      const r = hostEl.getBoundingClientRect();
-      startX = e.touches[0].clientX;
-      startY = e.touches[0].clientY;
-      origLeft = r.left;
-      origTop = r.top;
-      dragging = false;
-    }, { passive: true });
-    hostEl.addEventListener("touchmove", (e) => {
-      if (panelOpen || !e.touches.length) return;
-      const dx = e.touches[0].clientX - startX;
-      const dy = e.touches[0].clientY - startY;
-      if (Math.abs(dx) > 6 || Math.abs(dy) > 6) {
-        dragging = true;
-        hostEl.style.right = "auto";
-        hostEl.style.bottom = "auto";
-        hostEl.style.left = `${Math.max(8, Math.min(window.innerWidth - 110, origLeft + dx))}px`;
-        hostEl.style.top = `${Math.max(8, Math.min(window.innerHeight - 48, origTop + dy))}px`;
-      }
-    }, { passive: true });
-    hostEl.addEventListener("touchend", () => {
-      if (dragging) setTimeout(() => { dragging = false; }, 50);
-    }, { passive: true });
-
-    window.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && nameDialogState) {
-        e.preventDefault();
-        e.stopPropagation();
-        nameDialogState = null;
-        uiDirtyDuringDialog = false;
-        renderUi();
-        return;
-      }
-      if (panelOpen && e.key === "Escape") {
-        panelOpen = false;
-        renderUi();
-      }
-    });
-  }
-
-  function buildUpstreamHeaders(item) {
-    const refUrl = item.pageSrc || location.href;
-    const hdrs = {
-      Referer: refUrl,
-      "User-Agent": navigator.userAgent,
-    };
-    const orig = item.origin || deriveOrigin(refUrl);
-    if (orig) hdrs.Origin = orig;
-    return hdrs;
-  }
-
+  // --- 5. Inspect & smart health filter (unified across HLS / MP4 / Abyss / BT) ---
+  const reqHeaders = (item) => {
+    const ref = item.pageSrc || location.href, orig = item.origin || originOf(ref);
+    return orig ? { Referer: ref, Origin: orig, "User-Agent": navigator.userAgent } : { Referer: ref, "User-Agent": navigator.userAgent };
+  };
   async function apiCall(path, method = "GET", body = null) {
-    const token = await GM.getValue(TOKEN_KEY, "");
+    const token = await gmGet(TOKEN_KEY, "");
     if (!token) throw new Error("NOT_LOGGED_IN");
-    const res = await gmRequest({
-      method,
-      url: `${SERVER_ORIGIN}${path}`,
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      data: body ? JSON.stringify(body) : undefined,
-      timeout: 30000,
+    const res = await gmReq({
+      method, url: `${SERVER_ORIGIN}${path}`,
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      data: body ? JSON.stringify(body) : undefined, timeout: 30000,
     });
-    if (res.status === 401) {
-      await GM.deleteValue(TOKEN_KEY);
-      authToken = "";
-      renderUi();
-      throw new Error("NOT_LOGGED_IN");
-    }
-    let parsed = {};
-    try { parsed = JSON.parse(res.responseText || "{}"); } catch (_) {}
-    if (res.status < 200 || res.status >= 300) {
-      throw new Error(parsed.error || `Server HTTP ${res.status}`);
-    }
+    if (res.status === 401) { await gmDel(TOKEN_KEY); authToken = ""; renderUi(); throw new Error("NOT_LOGGED_IN"); }
+    let parsed = {}; try { parsed = JSON.parse(res.responseText || "{}"); } catch (_) {}
+    if (res.status < 200 || res.status >= 300) throw new Error(parsed.error || `HTTP ${res.status}`);
     return parsed;
   }
-
-  function parseM3u8ClientSide(baseUrl, text) {
+  function parseM3u8(baseUrl, text) {
     const lines = String(text || "").split(/\r?\n/).map((l) => l.trim());
     if (text.includes("#EXT-X-STREAM-INF")) {
       const variants = [];
       for (let i = 0; i < lines.length; i++) {
         if (!lines[i].startsWith("#EXT-X-STREAM-INF:")) continue;
-        const attrs = lines[i].slice("#EXT-X-STREAM-INF:".length);
-        const bwMatch = attrs.match(/BANDWIDTH=(\d+)/);
-        const resMatch = attrs.match(/RESOLUTION=(\d+x\d+)/i);
-        const codecsMatch = attrs.match(/CODECS="([^"]+)"/i);
-        const bw = bwMatch ? Number(bwMatch[1]) : 0;
-        const resolution = resMatch ? resMatch[1] : null;
-        const codecs = codecsMatch ? codecsMatch[1] : null;
-        let nextUri = "";
-        for (let j = i + 1; j < lines.length; j++) {
-          if (lines[j] && !lines[j].startsWith("#")) {
-            nextUri = lines[j];
-            break;
-          }
-        }
-        if (nextUri) {
+        const a = lines[i].slice(18);
+        const bw = Number(a.match(/BANDWIDTH=(\d+)/)?.[1] || 0);
+        const resolution = a.match(/RESOLUTION=(\d+x\d+)/i)?.[1] || null;
+        const codecs = a.match(/CODECS="([^"]+)"/i)?.[1] || null;
+        const next = lines.slice(i + 1).find((x) => x && !x.startsWith("#"));
+        if (next) {
           try {
-            const abs = new URL(nextUri, baseUrl).href;
             const kbps = Math.round(bw / 1000);
-            const label = resolution && kbps > 0
-              ? `${resolution} (${kbps} kbps)`
-              : resolution || (kbps > 0 ? `${kbps} kbps` : "Stream");
-            variants.push({ url: abs, bandwidth: bw, resolution, codecs, label, estimated_bytes: null });
+            variants.push({ url: new URL(next, baseUrl).href, bandwidth: bw, resolution, codecs, label: resolution && kbps ? `${resolution} (${kbps} kbps)` : (resolution || (kbps ? `${kbps} kbps` : "Stream")), estimated_bytes: null });
           } catch (_) {}
         }
       }
       variants.sort((a, b) => (b.bandwidth || 0) - (a.bandwidth || 0));
       return { kind: "master", variants, segment_count: null, duration_secs: null, encrypted: false, is_live: false };
     }
-
-    let segs = 0;
-    let duration = 0;
-    let byteRangeSum = 0;
-    let hasByteranges = false;
-    let encrypted = false;
-    let hasEndlist = false;
-    for (const line of lines) {
-      if (line.startsWith("#EXTINF:")) {
-        segs++;
-        const d = parseFloat(line.slice("#EXTINF:".length).split(",")[0]);
-        if (Number.isFinite(d)) duration += d;
-      } else if (line.startsWith("#EXT-X-BYTERANGE:")) {
-        const lenPart = line.slice("#EXT-X-BYTERANGE:".length).split("@")[0].trim();
-        const lenNum = parseInt(lenPart, 10);
-        if (Number.isFinite(lenNum) && lenNum > 0) {
-          byteRangeSum += lenNum;
-          hasByteranges = true;
-        }
-      } else if (line.startsWith("#EXT-X-KEY:") && !line.includes("METHOD=NONE")) {
-        encrypted = true;
-      } else if (line === "#EXT-X-ENDLIST") {
-        hasEndlist = true;
-      }
+    let segs = 0, dur = 0, brSum = 0, encrypted = false, ended = false;
+    for (const l of lines) {
+      if (l.startsWith("#EXTINF:")) { segs++; const d = parseFloat(l.slice(8).split(",")[0]); if (Number.isFinite(d)) dur += d; }
+      else if (l.startsWith("#EXT-X-BYTERANGE:")) { const n = parseInt(l.slice(17).split("@")[0], 10); if (n > 0) brSum += n; }
+      else if (l.startsWith("#EXT-X-KEY:") && !l.includes("METHOD=NONE")) encrypted = true;
+      else if (l === "#EXT-X-ENDLIST") ended = true;
     }
+    return { kind: "media", variants: [], segment_count: segs, duration_secs: dur, estimated_bytes: brSum > 0 ? brSum : null, encrypted, is_live: !ended };
+  }
+  async function probeSegHealth(plUrl, text, encrypted, headers) {
+    const segs = [];
+    for (const raw of String(text || "").split(/\r?\n/)) { const l = raw.trim(); if (l && !l.startsWith("#")) try { segs.push(new URL(l, plUrl).href); } catch (_) {} }
+    if (!segs.length) return null;
+    const idxs = [...new Set([0, 1, 2, Math.floor(segs.length / 4), Math.floor(segs.length / 2)].filter((i) => i < segs.length))];
+    let probed = 0, healthy = 0, broken = 0, fmt = null; const sizes = [];
+    await Promise.all(idxs.map(async (i) => {
+      const u = segs[i]; let st = 0, bytes = new Uint8Array(0), rep = 0;
+      try {
+        const r = await fetchTimeout(u, { method: "GET", mode: "cors", headers: originOf(u) === location.origin ? { Range: "bytes=0-4095" } : undefined }, 7000);
+        st = r.status;
+        if (r.ok && r.body?.getReader) {
+          rep = parseHdrSize(`content-range: ${r.headers.get("content-range") || ""}\ncontent-length: ${r.headers.get("content-length") || ""}`);
+          const rd = r.body.getReader(); bytes = (await readStreamBytes(rd, 2048, 4096)).bytes; try { await rd.cancel(); } catch (_) {}
+        }
+      } catch {
+        const gm = await gmReq({ method: "GET", url: u, headers: { ...headers, Range: "bytes=0-4095" }, responseType: "arraybuffer", timeout: 8000 }).catch(() => null);
+        if (gm) { st = gm.status; if (st >= 200 && st < 300) { bytes = gm.response ? new Uint8Array(gm.response) : new Uint8Array(0); rep = parseHdrSize(gm.responseHeaders); } }
+      }
+      if (!st) return;
+      probed++;
+      if (st < 200 || st >= 300) { broken++; return; }
+      const sn = sniffBytes(bytes), sz = rep || bytes.length;
+      if ((sn && ["image", "html", "json"].includes(sn.kind)) || sz <= 256 || (!encrypted && bytes.length <= 256)) broken++;
+      else { healthy++; fmt = encrypted ? "hls-aes128" : (sn?.format || fmt); if (sz > 256) sizes.push(sz); }
+    }));
+    if (!probed) return null;
+    const status = (healthy === 0 || broken * 3 >= probed) ? "broken" : (broken > 0 ? "degraded" : "healthy");
     return {
-      kind: "media",
-      variants: [],
-      segment_count: segs,
-      duration_secs: duration,
-      estimated_bytes: hasByteranges && byteRangeSum > 0 ? byteRangeSum : null,
-      encrypted,
-      is_live: !hasEndlist,
+      estimated_bytes: sizes.length ? Math.round((sizes.reduce((a, b) => a + b, 0) / sizes.length) * segs.length) : null,
+      content_format: fmt, health_status: status,
+      health_note: status === "broken" ? `${broken}/${probed} segments broken` : (status === "degraded" ? `${healthy}/${probed} healthy, ${broken} broken` : `${healthy}/${probed} segments verified (browser)`),
+      segments_probed: probed, segments_healthy: healthy, segments_broken: broken,
     };
   }
-
-  async function gmHeadSize(targetUrl, headers) {
-    try {
-      const res = await gmRequest({
-        method: "HEAD",
-        url: targetUrl,
-        headers,
-        timeout: 10000,
-      });
-      if (res.status >= 200 && res.status < 300) {
-        const m = String(res.responseHeaders || "").match(/^content-length:\s*(\d+)/im);
-        if (m) {
-          const n = Number(m[1]);
-          if (Number.isFinite(n) && n > 0) return n;
-        }
-      }
-    } catch (_) {}
-    return null;
-  }
-
-  async function fetchManifestTextClientSide(targetUrl, item) {
-    const cached = manifestCache.get(targetUrl);
-    if (cached && cached.text) return cached;
-
-    if (targetUrl === item.url) {
-      const fromFrame = await requestIframeFetch(item);
-      if (fromFrame && fromFrame.text) {
-        manifestCache.set(targetUrl, fromFrame);
-        return fromFrame;
-      }
-    }
-
-    const fromTop = await browserFetchText(targetUrl);
-    if (fromTop && fromTop.text) {
-      manifestCache.set(targetUrl, fromTop);
-      return fromTop;
-    }
-
-    try {
-      const gmRes = await gmRequest({
-        method: "GET",
-        url: targetUrl,
-        headers: buildUpstreamHeaders(item),
-        timeout: 15000,
-      });
-      if (gmRes.status >= 200 && gmRes.status < 300 && gmRes.responseText && gmRes.responseText.trimStart().startsWith("#EXTM3U")) {
-        const payload = { text: gmRes.responseText, finalUrl: gmRes.finalUrl || targetUrl };
-        manifestCache.set(targetUrl, payload);
-        return payload;
-      }
-    } catch (_) {}
-
-    return null;
-  }
-
-  async function enrichInspectSizes(info, item) {
-    if (!info || info.kind !== "master" || !Array.isArray(info.variants) || !info.variants.length) return info;
-    if (info.duration_secs && info.duration_secs > 0 && info.variants.every((v) => !v.bandwidth || v.estimated_bytes) && info.health_status) {
-      return info;
-    }
-    try {
-      const firstUrl = info.variants[0].url;
-      let subParsed = null;
-      const subCached = manifestCache.get(firstUrl);
-      if (subCached && subCached.text) {
-        subParsed = parseM3u8ClientSide(subCached.finalUrl || firstUrl, subCached.text);
-      }
-      if (!subParsed || !subParsed.health_status) {
-        try {
-          subParsed = await apiCall("/api/inspect", "POST", {
-            url: firstUrl,
-            headers: buildUpstreamHeaders(item),
-          });
-        } catch (_) {
-          const clientSub = await fetchManifestTextClientSide(firstUrl, item);
-          if (clientSub && clientSub.text) {
-            subParsed = parseM3u8ClientSide(clientSub.finalUrl || firstUrl, clientSub.text);
-            const hProbe = await probeClientSegmentsHealth(
-              clientSub.finalUrl || firstUrl,
-              clientSub.text,
-              subParsed.encrypted,
-              buildUpstreamHeaders(item)
-            );
-            if (hProbe) Object.assign(subParsed, hProbe);
-          }
-        }
-      }
-      if (subParsed && subParsed.kind === "media") {
-        info.segment_count = info.segment_count ?? subParsed.segment_count;
-        info.duration_secs = info.duration_secs ?? subParsed.duration_secs;
-        info.encrypted = info.encrypted || Boolean(subParsed.encrypted);
-        info.is_live = Boolean(subParsed.is_live);
-        info.content_format = info.content_format || subParsed.content_format;
-        info.health_status = info.health_status || subParsed.health_status;
-        info.health_note = info.health_note || subParsed.health_note;
-        info.segments_probed = info.segments_probed ?? subParsed.segments_probed;
-        info.segments_healthy = info.segments_healthy ?? subParsed.segments_healthy;
-        info.segments_broken = info.segments_broken ?? subParsed.segments_broken;
-        if (info.duration_secs > 0 && !info.is_live) {
-          for (const v of info.variants) {
-            if (!v.estimated_bytes && v.bandwidth > 0) {
-              v.estimated_bytes = Math.round((v.bandwidth * info.duration_secs) / 8);
-            }
-          }
-          if (!info.estimated_bytes && info.variants[0].estimated_bytes) {
-            info.estimated_bytes = info.variants[0].estimated_bytes;
-          }
-        } else if (!info.variants[0].estimated_bytes && subParsed.estimated_bytes) {
-          info.variants[0].estimated_bytes = subParsed.estimated_bytes;
-        }
-      }
-    } catch (_) {}
-    return info;
-  }
-
-  function requestIframeFetch(item) {
+  function reqIframeFetch(item) {
     return new Promise((resolve) => {
-      if (!item.frameId || item.frameId === FRAME_ID) {
-        resolve(null);
-        return;
-      }
-      const reqId = `f_${Date.now()}_${Math.random().toString(36).slice(2)}`;
-      const timer = setTimeout(() => {
-        pendingFetchCallbacks.delete(reqId);
-        resolve(null);
-      }, 4000);
-      pendingFetchCallbacks.set(reqId, (payload) => {
-        clearTimeout(timer);
-        resolve(payload);
-      });
-      for (let i = 0; i < window.frames.length; i++) {
-        try {
-          window.frames[i].postMessage({
-            action: MSG_FETCH_REQ,
-            reqId,
-            url: item.url,
-            targetFrameId: item.frameId,
-          }, "*");
-        } catch (_) {}
-      }
+      if (!item.frameId || item.frameId === FRAME_ID) return resolve(null);
+      const id = `f_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+      const t = setTimeout(() => { pendingFetches.delete(id); resolve(null); }, 4000);
+      pendingFetches.set(id, (p) => { clearTimeout(t); resolve(p); });
+      for (let i = 0; i < window.frames.length; i++) try { window.frames[i].postMessage({ action: MSG.FETCH_REQ, reqId: id, url: item.url, targetFrameId: item.frameId }, "*"); } catch (_) {}
     });
   }
-
-  async function inspectClientSide(item) {
-    const res = await fetchManifestTextClientSide(item.url, item);
-    if (res && res.text) {
-      const parsed = parseM3u8ClientSide(res.finalUrl || item.url, res.text);
-      const clientName = extractManifestTitleText(res.text) || deriveTitleFromUrl(res.finalUrl || item.url, true);
-      if (clientName) parsed.suggested_name = clientName;
-      if (parsed.kind === "media" && !parsed.is_live) {
-        const probe = await probeClientSegmentsHealth(
-          res.finalUrl || item.url,
-          res.text,
-          parsed.encrypted,
-          buildUpstreamHeaders(item)
-        );
-        if (probe) Object.assign(parsed, probe);
-      }
-      return parsed;
+  async function fetchManifestClient(url, item) {
+    const c = manifestCache.get(url); if (c?.text) return c;
+    const fromFr = url === item.url ? await reqIframeFetch(item) : null;
+    if (fromFr?.text) { manifestCache.set(url, fromFr); return fromFr; }
+    const fromTop = await browserFetchM3u8(url);
+    if (fromTop?.text) { manifestCache.set(url, fromTop); return fromTop; }
+    const gm = await gmReq({ method: "GET", url, headers: reqHeaders(item), timeout: 15000 }).catch(() => null);
+    if (gm?.status >= 200 && gm.status < 300 && gm.responseText?.trimStart().startsWith("#EXTM3U")) {
+      const p = { text: gm.responseText, finalUrl: gm.finalUrl || url }; manifestCache.set(url, p); return p;
     }
     return null;
   }
+  async function gmHeadSize(url, headers) {
+    const r = await gmReq({ method: "HEAD", url, headers, timeout: 10000 }).catch(() => null);
+    return r?.status >= 200 && r.status < 300 ? (parseHdrSize(r.responseHeaders) || null) : null;
+  }
 
-  async function runSmartInspectOnItem(item) {
+  async function inspectItem(item) {
     if (!item || !authToken) return;
     item.probing = true;
     try {
-      if (item.kind === "mp4") {
-        let sizeBytes = item.fileSize || null;
-        let fmt = item.contentFormat || null;
-        let hStatus = null;
-        let hNote = null;
-        let sName = item.inspectMeta?.suggested_name || null;
+      if (item.kind === "abyss") {
         try {
-          const info = await apiCall("/api/inspect", "POST", {
-            url: item.url,
-            headers: buildUpstreamHeaders(item),
-          });
-          if (info) {
-            if (info.estimated_bytes) sizeBytes = info.estimated_bytes;
-            if (info.content_format) fmt = info.content_format;
-            if (info.health_status) hStatus = info.health_status;
-            if (info.health_note) hNote = info.health_note;
-            if (info.suggested_name) sName = info.suggested_name;
+          const data = await apiCall("/api/abyss/inspect", "POST", { url: item.url, referer: item.pageSrc || location.href });
+          if (data?.sources?.length) {
+            item.abyssSlug = data.slug || item.abyssSlug;
+            item.variants = data.sources.map((s) => ({ url: data.player_url || item.url, quality: s.label, bandwidth: 0, resolution: s.label, codecs: s.codec || "h264", label: s.label, estimated_bytes: s.size || null }));
+            if (item.selectedVariantIdx == null) item.selectedVariantIdx = 0;
+            item.fileSize = data.sources[0].size || item.fileSize;
+            item.contentFormat = "abyss";
+            item.inspectMeta = { kind: "abyss", estimated_bytes: data.sources[0].size || null, content_format: "abyss", health_status: "healthy", health_note: `Abyss ready · ${data.sources.length} qualities`, suggested_name: data.title || null };
+            if (!item.customName && data.title) item.title = cleanTitle(data.title).slice(0, 120);
           }
-        } catch (_) {}
-        if (!sizeBytes) {
-          sizeBytes = await gmHeadSize(item.url, buildUpstreamHeaders(item));
+        } catch (err) {
+          if (err.message === "NOT_LOGGED_IN") throw err;
+          item.inspectMeta = { ...(item.inspectMeta || {}), kind: "abyss", health_status: "broken", health_note: `Abyss inspect failed: ${err.message}` };
         }
-        if (sizeBytes) item.fileSize = sizeBytes;
-        item.contentFormat = fmt || item.contentFormat;
-        item.inspectMeta = {
-          ...(item.inspectMeta || {}),
-          kind: "direct",
-          estimated_bytes: sizeBytes,
-          content_format: fmt || item.contentFormat,
-          health_status: hStatus,
-          health_note: hNote,
-          suggested_name: sName,
-        };
-        if (!item.customName) item.title = resolveBestStreamTitle(item);
         return;
       }
-
-      let info = null;
-      let serverErrMsg = "";
-      try {
-        info = await apiCall("/api/inspect", "POST", {
-          url: item.url,
-          headers: buildUpstreamHeaders(item),
-        });
-      } catch (serverErr) {
-        if (serverErr.message === "NOT_LOGGED_IN") throw serverErr;
-        serverErrMsg = serverErr.message || "";
-        info = await inspectClientSide(item);
+      if (item.kind === "mp4") {
+        let size = item.fileSize || null, fmt = item.contentFormat || null, hStatus = null, hNote = null, sName = item.inspectMeta?.suggested_name || null, errMsg = "";
+        try {
+          const info = await apiCall("/api/inspect", "POST", { url: item.url, headers: reqHeaders(item) });
+          size = info.estimated_bytes || size; fmt = info.content_format || fmt; hStatus = info.health_status || null; hNote = info.health_note || null; sName = info.suggested_name || sName;
+        } catch (err) { if (err.message === "NOT_LOGGED_IN") throw err; errMsg = err.message; }
+        if (!size) size = await gmHeadSize(item.url, reqHeaders(item));
+        if (!hStatus && errMsg && !size) { hStatus = "broken"; hNote = `Server probe failed: ${errMsg}`; }
+        else if (!hNote && errMsg) hNote = `Server probe: ${errMsg}`;
+        if (size) item.fileSize = size;
+        item.contentFormat = fmt || item.contentFormat;
+        item.inspectMeta = { ...(item.inspectMeta || {}), kind: "direct", estimated_bytes: size, content_format: fmt || item.contentFormat, health_status: hStatus, health_note: hNote, suggested_name: sName };
+        if (!item.customName) item.title = bestTitle(item);
+        return;
+      }
+      // HLS
+      let info = null, errMsg = "";
+      try { info = await apiCall("/api/inspect", "POST", { url: item.url, headers: reqHeaders(item) }); }
+      catch (err) {
+        if (err.message === "NOT_LOGGED_IN") throw err;
+        errMsg = err.message;
+        const m = await fetchManifestClient(item.url, item);
+        if (m?.text) {
+          info = parseM3u8(m.finalUrl || item.url, m.text);
+          const nm = manifestTitle(m.text) || titleFromUrl(m.finalUrl || item.url, true); if (nm) info.suggested_name = nm;
+          if (info.kind === "media" && !info.is_live) Object.assign(info, await probeSegHealth(m.finalUrl || item.url, m.text, info.encrypted, reqHeaders(item)) || {});
+        }
       }
       if (!info) return;
-
-      info = await enrichInspectSizes(info, item);
-      if (serverErrMsg && info.health_status !== "broken") {
-        info.health_note = `${info.health_note ? info.health_note + " · " : ""}Server probe got ${serverErrMsg} (IP-locked?)`;
+      if (info.kind === "master" && info.variants?.length && (!info.duration_secs || !info.health_status)) {
+        const u0 = info.variants[0].url;
+        let sub = manifestCache.get(u0)?.text ? parseM3u8(manifestCache.get(u0).finalUrl || u0, manifestCache.get(u0).text) : null;
+        if (!sub?.health_status) {
+          sub = await apiCall("/api/inspect", "POST", { url: u0, headers: reqHeaders(item) }).catch(async () => {
+            const cm = await fetchManifestClient(u0, item); if (!cm?.text) return null;
+            const p = parseM3u8(cm.finalUrl || u0, cm.text);
+            return Object.assign(p, await probeSegHealth(cm.finalUrl || u0, cm.text, p.encrypted, reqHeaders(item)) || {});
+          });
+        }
+        if (sub?.kind === "media") {
+          for (const k of ["segment_count", "duration_secs", "segments_probed", "segments_healthy", "segments_broken"]) info[k] = info[k] ?? sub[k];
+          info.encrypted = info.encrypted || Boolean(sub.encrypted); info.is_live = Boolean(sub.is_live);
+          for (const k of ["content_format", "health_status", "health_note"]) info[k] = info[k] || sub[k];
+          if (info.duration_secs > 0 && !info.is_live) {
+            for (const v of info.variants) if (!v.estimated_bytes && v.bandwidth > 0) v.estimated_bytes = Math.round((v.bandwidth * info.duration_secs) / 8);
+            info.estimated_bytes = info.estimated_bytes || info.variants[0].estimated_bytes;
+          } else if (!info.variants[0].estimated_bytes && sub.estimated_bytes) info.variants[0].estimated_bytes = sub.estimated_bytes;
+        }
       }
-
+      if (errMsg && info.health_status !== "broken") info.health_note = `${info.health_note ? info.health_note + " · " : ""}Server probe got ${errMsg} (IP-locked?)`;
       item.inspectMeta = {
-        kind: info.kind,
-        segment_count: info.segment_count || null,
-        duration_secs: info.duration_secs || null,
-        estimated_bytes: info.estimated_bytes || null,
-        encrypted: Boolean(info.encrypted),
-        is_live: Boolean(info.is_live),
-        content_format: info.content_format || item.contentFormat || "hls",
-        health_status: info.health_status || null,
-        health_note: info.health_note || null,
-        segments_probed: info.segments_probed ?? null,
-        segments_healthy: info.segments_healthy ?? null,
-        segments_broken: info.segments_broken ?? null,
+        kind: info.kind, segment_count: info.segment_count || null, duration_secs: info.duration_secs || null,
+        estimated_bytes: info.estimated_bytes || null, encrypted: Boolean(info.encrypted), is_live: Boolean(info.is_live),
+        content_format: info.content_format || item.contentFormat || "hls", health_status: info.health_status || null,
+        health_note: info.health_note || null, segments_probed: info.segments_probed ?? null,
+        segments_healthy: info.segments_healthy ?? null, segments_broken: info.segments_broken ?? null,
         suggested_name: info.suggested_name || item.inspectMeta?.suggested_name || null,
       };
-      if (info.kind === "master" && info.variants && info.variants.length) {
-        item.variants = info.variants;
-        if (item.selectedVariantIdx === null || item.selectedVariantIdx === undefined) {
-          item.selectedVariantIdx = 0;
-        }
-      } else if (info.estimated_bytes) {
-        item.fileSize = info.estimated_bytes;
-      }
-      if (!item.customName) item.title = resolveBestStreamTitle(item);
-    } catch (_) {
-    } finally {
-      item.probing = false;
-      if (panelOpen) requestRenderUi();
+      if (info.kind === "master" && info.variants?.length) { item.variants = info.variants; if (item.selectedVariantIdx == null) item.selectedVariantIdx = 0; }
+      else if (info.estimated_bytes) item.fileSize = info.estimated_bytes;
+      if (!item.customName) item.title = bestTitle(item);
+    } catch (_) {}
+    finally { item.probing = false; if (panelOpen) scheduleRender(); }
+  }
+  function drainInspect() {
+    while (inspectWorkers < 2 && inspectQueue.length) {
+      const it = inspectQueue.shift(); if (!it || it.dismissed) continue;
+      inspectWorkers++; inspectItem(it).finally(() => { inspectWorkers--; drainInspect(); });
     }
   }
-
-  function drainInspectQueue() {
-    while (inspectWorkers < 2 && inspectQueue.length > 0) {
-      const nextItem = inspectQueue.shift();
-      if (!nextItem || nextItem.dismissed) continue;
-      inspectWorkers++;
-      runSmartInspectOnItem(nextItem).finally(() => {
-        inspectWorkers--;
-        drainInspectQueue();
-      });
-    }
+  function scheduleInspect(item) {
+    if (!item?.url || autoInspectDone.has(item.url) || !authToken) return;
+    autoInspectDone.add(item.url); inspectQueue.push(item); drainInspect();
   }
-
-  function scheduleSmartInspect(item) {
-    if (!item || !item.url || autoInspectDone.has(item.url) || !authToken) return;
-    autoInspectDone.add(item.url);
-    inspectQueue.push(item);
-    drainInspectQueue();
+  function smartBucket(item) {
+    const m = item.inspectMeta || {}, sz = item.fileSize || m.estimated_bytes || 0, low = item.url.toLowerCase();
+    if (m.health_status === "broken") return { filtered: true, reason: m.health_note || "Broken", tier: 3 };
+    if (item.kind === "mp4" && sz > 0 && sz < 2 * 1024 * 1024) return { filtered: true, reason: `Small preview (${fmtBytes(sz)})`, tier: 2 };
+    if (item.kind === "mp4" && /(heat[-_]?preview|thumb|poster|teaser|trailer)/i.test(low) && (!sz || sz < 10 * 1024 * 1024)) return { filtered: true, reason: "Preview clip", tier: 2 };
+    if (item.kind === "hls" && m.duration_secs > 0 && m.duration_secs < 15 && !m.is_live) return { filtered: true, reason: `Short clip (${Math.round(m.duration_secs)}s)`, tier: 2 };
+    return { filtered: false, reason: m.health_note || "", tier: m.health_status === "healthy" ? 0 : 1 };
   }
-
-  function evaluateSmartBucket(item) {
-    const meta = item.inspectMeta || {};
-    const sz = item.fileSize || meta.estimated_bytes || 0;
-    const lowUrl = item.url.toLowerCase();
-
-    if (meta.health_status === "broken") {
-      return { filtered: true, reason: meta.health_note || "Broken segments", tier: 3 };
-    }
-    if (item.kind === "mp4" && sz > 0 && sz < 2 * 1024 * 1024) {
-      return { filtered: true, reason: `Small preview (${formatBytesJs(sz)})`, tier: 2 };
-    }
-    if (item.kind === "mp4" && /(heat[-_]?preview|thumb|poster|teaser|trailer)/i.test(lowUrl) && (!sz || sz < 10 * 1024 * 1024)) {
-      return { filtered: true, reason: "Preview clip", tier: 2 };
-    }
-    if (item.kind === "hls" && meta.duration_secs > 0 && meta.duration_secs < 15 && !meta.is_live) {
-      return { filtered: true, reason: `Short clip (${Math.round(meta.duration_secs)}s)`, tier: 2 };
-    }
-    if (meta.health_status === "healthy") {
-      return { filtered: false, reason: meta.health_note || "Verified", tier: 0 };
-    }
-    return { filtered: false, reason: meta.health_note || "", tier: 1 };
-  }
-
-  function formatStreamSummary(rawUrl) {
-    try {
-      const u = new URL(rawUrl);
-      const segs = u.pathname.split("/").filter(Boolean);
-      const leaf = segs.length ? segs[segs.length - 1] : "/";
-      return { host: u.host, leaf };
-    } catch (_) {
-      return { host: "stream", leaf: rawUrl };
-    }
-  }
-
-  function getKnownItemBytes(item) {
+  function itemBytes(item) {
     let best = Number(item?.fileSize || 0) || Number(item?.inspectMeta?.estimated_bytes || 0) || 0;
-    const selectedIdx = Number.isInteger(item?.selectedVariantIdx) ? item.selectedVariantIdx : -1;
-    if (Array.isArray(item?.variants)) {
-      if (selectedIdx >= 0 && item.variants[selectedIdx]?.estimated_bytes) {
-        best = Math.max(best, Number(item.variants[selectedIdx].estimated_bytes) || 0);
-      }
-      for (const v of item.variants) {
-        best = Math.max(best, Number(v?.estimated_bytes || 0) || 0);
-      }
-    }
+    if (Array.isArray(item?.variants)) for (const v of item.variants) best = Math.max(best, Number(v?.estimated_bytes || 0) || 0);
     return best;
   }
+  function orderedItems() {
+    return [...detected.values()].filter((x) => !x.dismissed).sort((a, b) => {
+      if (smartFilterEnabled) {
+        const ba = smartBucket(a), bb = smartBucket(b);
+        if (ba.filtered !== bb.filtered) return ba.filtered ? 1 : -1;
+        if (ba.filtered && ba.tier !== bb.tier) return ba.tier - bb.tier;
+      }
+      const sa = itemBytes(a), sb = itemBytes(b); if (sa !== sb) return sb - sa;
+      if (smartFilterEnabled) { const ta = smartBucket(a).tier, tb = smartBucket(b).tier; if (ta !== tb) return ta - tb; }
+      const rank = { abyss: 0, hls: 1, mp4: 2, torrent: 3 };
+      return ((rank[a.kind] ?? 9) - (rank[b.kind] ?? 9)) || (a.seenAt - b.seenAt);
+    });
+  }
 
-  function orderedStreams() {
-    return [...detectedUrls.values()]
-      .filter((item) => !item.dismissed)
-      .sort((a, b) => {
-        if (smartFilterEnabled) {
-          const ba = evaluateSmartBucket(a);
-          const bb = evaluateSmartBucket(b);
-          const aFiltered = ba.filtered ? 1 : 0;
-          const bFiltered = bb.filtered ? 1 : 0;
-          if (aFiltered !== bFiltered) return aFiltered - bFiltered;
-          if (ba.tier !== bb.tier && ba.filtered) return ba.tier - bb.tier;
-        }
-        const szA = getKnownItemBytes(a);
-        const szB = getKnownItemBytes(b);
-        if (szA !== szB) return szB - szA;
-        if (smartFilterEnabled) {
-          const sa = evaluateSmartBucket(a).tier;
-          const sb = evaluateSmartBucket(b).tier;
-          if (sa !== sb) return sa - sb;
-        }
-        const aManifest = manifestCache.has(a.url) ? 1 : 0;
-        const bManifest = manifestCache.has(b.url) ? 1 : 0;
-        if (aManifest !== bManifest) return bManifest - aManifest;
-        if (a.kind !== b.kind) return a.kind === "hls" ? -1 : 1;
-        return a.seenAt - b.seenAt;
+  // --- 6. Fixed top-right Shadow DOM UI (persistent <style>, zero flicker) ---
+  function enforceHost(el, force = false) {
+    if (!el || mutGuard) return;
+    let dirty = force || el.hidden || el.hasAttribute("hidden") || el.hasAttribute("inert");
+    if (!dirty) {
+      const top = el.style.getPropertyValue("top"), right = el.style.getPropertyValue("right");
+      if (!top.includes("12px") || el.style.getPropertyPriority("top") !== "important" || !right.includes("12px") || el.style.getPropertyPriority("right") !== "important") dirty = true;
+    }
+    if (!dirty) for (const [k, v] of HOST_CHECKS) if (el.style.getPropertyValue(k) !== v || el.style.getPropertyPriority(k) !== "important") { dirty = true; break; }
+    if (!dirty) return;
+    mutGuard = true;
+    try {
+      el.hidden = false; el.removeAttribute("hidden"); el.removeAttribute("inert");
+      for (const [k, v] of HOST_PROPS) el.style.setProperty(k, v, "important");
+      styleObs?.takeRecords();
+    } finally { mutGuard = false; }
+  }
+  function mountHost() {
+    const target = getMount(); if (!target || !hostEl) return;
+    if (hostEl.parentNode !== target) {
+      mutGuard = true;
+      try { target.appendChild(hostEl); mountObs?.takeRecords(); } catch (_) {} finally { mutGuard = false; }
+    }
+    if (observedTarget !== target && typeof MutationObserver !== "undefined") {
+      try { mountObs?.disconnect(); } catch (_) {}
+      observedTarget = target;
+      mountObs = new MutationObserver(() => { if (!mutGuard && hostEl) mountHost(); });
+      try { mountObs.observe(target, { childList: true }); } catch (_) {}
+    }
+    enforceHost(hostEl);
+  }
+  function ensureUi() {
+    if (!getMount()) return;
+    if (!hostEl) {
+      hostEl = document.createElement("div");
+      hostEl.id = "ayush-hls-host";
+      shadow = hostEl.attachShadow({ mode: "open" });
+      const st = document.createElement("style"); st.textContent = UI_CSS;
+      rootEl = document.createElement("div");
+      shadow.appendChild(st); shadow.appendChild(rootEl);
+      enforceHost(hostEl, true);
+      if (typeof MutationObserver !== "undefined") {
+        styleObs = new MutationObserver(() => { if (!mutGuard && hostEl) enforceHost(hostEl, false); });
+        try { styleObs.observe(hostEl, { attributes: true, attributeFilter: ["style", "class", "hidden", "inert"] }); } catch (_) {}
+      }
+    }
+    mountHost();
+    if (!guardsBound) {
+      guardsBound = true;
+      const tick = () => { if (!hostEl) { ensureUi(); renderUi(); } else { mountHost(); if (!rootEl?.firstChild) renderUi(); } };
+      for (const ev of ["pageshow", "load", "resize"]) window.addEventListener(ev, tick, { passive: true });
+      document.addEventListener("fullscreenchange", tick);
+      document.addEventListener("webkitfullscreenchange", tick);
+      setInterval(tick, 1500);
+      window.addEventListener("keydown", (e) => {
+        if (e.key !== "Escape") return;
+        if (nameDialogState) { e.preventDefault(); e.stopPropagation(); nameDialogState = null; renderUi(); }
+        else if (panelOpen) { panelOpen = false; renderUi(); }
       });
-  }
-
-  function bindScrollIsolation(scrimEl, panelEl) {
-    if (scrimEl) {
-      const stopScrimScroll = (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-      };
-      scrimEl.addEventListener("wheel", stopScrimScroll, { passive: false });
-      scrimEl.addEventListener("touchmove", stopScrimScroll, { passive: false });
     }
-    if (!panelEl) return;
-    const bodyEl = panelEl.querySelector(".body");
-    panelEl.addEventListener(
-      "wheel",
-      (e) => {
-        e.stopPropagation();
-        const inBody = Boolean(bodyEl && e.target instanceof Node && bodyEl.contains(e.target));
-        if (!inBody) {
-          e.preventDefault();
-          return;
-        }
-        const maxScroll = Math.max(0, bodyEl.scrollHeight - bodyEl.clientHeight);
-        if (maxScroll <= 1) {
-          e.preventDefault();
-          return;
-        }
-        const dy = e.deltaY;
-        if (dy < 0 && bodyEl.scrollTop <= 0) {
-          e.preventDefault();
-          return;
-        }
-        if (dy > 0 && bodyEl.scrollTop >= maxScroll - 1) {
-          e.preventDefault();
-          return;
-        }
-        if (e.deltaMode === 0 && dy !== 0) {
-          if (dy < 0 && bodyEl.scrollTop + dy < 0) {
-            bodyEl.scrollTop = 0;
-            e.preventDefault();
-          } else if (dy > 0 && bodyEl.scrollTop + dy > maxScroll) {
-            bodyEl.scrollTop = maxScroll;
-            e.preventDefault();
-          }
-        }
-      },
-      { passive: false }
-    );
-    let lastTouchY = 0;
-    panelEl.addEventListener(
-      "touchstart",
-      (e) => {
-        if (e.touches && e.touches.length) {
-          lastTouchY = e.touches[0].clientY;
-        }
-      },
-      { passive: true }
-    );
-    panelEl.addEventListener(
-      "touchmove",
-      (e) => {
-        e.stopPropagation();
-        const inBody = Boolean(bodyEl && e.target instanceof Node && bodyEl.contains(e.target));
-        if (!inBody) {
-          e.preventDefault();
-          return;
-        }
-        const maxScroll = Math.max(0, bodyEl.scrollHeight - bodyEl.clientHeight);
-        if (maxScroll <= 1) {
-          e.preventDefault();
-          return;
-        }
-        if (e.touches && e.touches.length) {
-          const curY = e.touches[0].clientY;
-          const dy = lastTouchY - curY;
-          lastTouchY = curY;
-          if ((dy < 0 && bodyEl.scrollTop <= 0) || (dy > 0 && bodyEl.scrollTop >= maxScroll - 1)) {
-            e.preventDefault();
-          }
-        }
-      },
-      { passive: false }
-    );
   }
-
-  function requestRenderUi() {
-    if (nameDialogState && panelOpen && shadow && shadow.getElementById("nameDialogInput")) {
-      uiDirtyDuringDialog = true;
-      return;
-    }
-    uiDirtyDuringDialog = false;
-    renderUi();
+  function openSafe(url) { try { window.dispatchEvent(new CustomEvent("__nh_allow_open")); } catch (_) {} window.open(url, "_blank"); }
+  function updateHeaderStats() {
+    if (!rootEl) return;
+    const sh = rootEl.querySelector("#shieldBtn"); if (sh) sh.textContent = `Shield${popupsBlockedCount ? ` (${popupsBlockedCount})` : ""}`;
+    const meta = rootEl.querySelector("#statsMeta"); if (meta) meta.textContent = `${popupsBlockedCount} popups · ${adBlockedCount} ads blocked`;
+    if (!panelOpen) scheduleRender();
+  }
+  function scheduleRender() {
+    if (nameDialogState && panelOpen && rootEl?.querySelector("#nameDlgIn")) return;
+    if (renderQueued) return;
+    renderQueued = true;
+    requestAnimationFrame(() => { renderQueued = false; renderUi(); });
   }
 
   function renderUi() {
     ensureUi();
-    if (!shadow) return;
-    const prevBodyScrollTop = shadow.querySelector(".body")?.scrollTop || 0;
-
-    const allStreams = orderedStreams();
-    const visibleBySmart = smartFilterEnabled && !showFilteredItems
-      ? allStreams.filter((x) => !evaluateSmartBucket(x).filtered)
-      : allStreams;
-    const filteredCount = smartFilterEnabled
-      ? allStreams.filter((x) => evaluateSmartBucket(x).filtered).length
-      : 0;
-    const allCount = visibleBySmart.length;
-    const hlsCount = visibleBySmart.filter((x) => x.kind === "hls").length;
-    const mp4Count = visibleBySmart.filter((x) => x.kind === "mp4").length;
-    const torrentCount = visibleBySmart.filter((x) => x.kind === "torrent").length;
-    const list = streamFilter === "all"
-      ? visibleBySmart
-      : visibleBySmart.filter((x) => x.kind === streamFilter);
-    const healthyCount = allStreams.filter((x) => evaluateSmartBucket(x).tier === 0).length;
-    const count = smartFilterEnabled ? allCount : allStreams.length;
-    const hasVideoOrIframe = document.querySelector("video, iframe") !== null;
-
-    if (!authToken && !hasVideoOrIframe && !panelOpen) {
-      shadow.innerHTML = "";
-      return;
-    }
-
-    const brandSvg = `<svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="2.5" y="2.5" width="6" height="6" rx="1.2" stroke="#2D9CDB" stroke-width="1.6"/><rect x="11.5" y="2.5" width="6" height="6" rx="1.2" stroke="#EDF2F7" stroke-width="1.6"/><rect x="2.5" y="11.5" width="6" height="6" rx="1.2" stroke="#EDF2F7" stroke-width="1.6"/><path d="M11.5 14.5H17.5M14.5 11.5V17.5" stroke="#2D9CDB" stroke-width="1.6" stroke-linecap="round"/></svg>`;
-    const scanSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>`;
-    const dashSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" x2="21" y1="14" y2="3"/></svg>`;
-    const closeSvg = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="18" x2="6" y1="6" y2="18"/><line x1="6" x2="18" y1="6" y2="18"/></svg>`;
-    const dlSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>`;
-    const layersSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>`;
-    const shieldSvg = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`;
-
-    const style = `<style>
-      *{box-sizing:border-box}
-      button,select{font-family:inherit;-webkit-tap-highlight-color:transparent}
-      .pill{display:inline-flex;align-items:center;gap:7px;min-height:42px;padding:0 14px;border-radius:999px;background:rgba(18,24,33,.92);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);color:#EDF2F7;border:1px solid #36465C;box-shadow:0 10px 28px rgba(0,0,0,.45);font-size:12.5px;font-weight:600;cursor:pointer;touch-action:none;transition:transform .15s ease,border-color .15s ease,opacity .15s ease}
-      .pill.quiet{opacity:.78}
-      .pill.quiet:hover{opacity:1}
-      .pill:hover{border-color:#2D9CDB}
-      .pill:active{transform:scale(.97)}
-      .pill-count{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 6px;border-radius:999px;background:#2D9CDB;color:#07131D;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums}
-      .pill-count.ok{background:#2EB872}
-      .pill.locked{border-color:rgba(224,159,62,.6);color:#FFE2B5}
-      .pill.locked .pill-dot{width:8px;height:8px;border-radius:999px;background:#E09F3E}
-      .scrim{position:fixed;inset:0;background:rgba(7,10,15,.52);-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);z-index:1;overscroll-behavior:contain;touch-action:none;animation:fadeIn .14s ease-out}
-      .panel{position:fixed;bottom:calc(16px + env(safe-area-inset-bottom,0px));right:16px;z-index:2;width:430px;max-width:calc(100vw - 24px);max-height:min(82dvh,720px);display:flex;flex-direction:column;background:#0B0F14;color:#EDF2F7;border:1px solid #263242;border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,.68);overflow:hidden;overscroll-behavior:contain;animation:slideUp .16s ease-out}
-      @media(max-width:520px){.panel{left:10px;right:10px;width:auto;max-width:none;bottom:calc(10px + env(safe-area-inset-bottom,0px));max-height:82dvh}}
-      @keyframes fadeIn{from{opacity:0}to{opacity:1}}
-      @keyframes slideUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
-      .head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 13px;background:#121821;border-bottom:1px solid #263242;flex-shrink:0}
-      .head-brand{display:flex;align-items:center;gap:9px;min-width:0}
-      .head-title{font-size:14px;font-weight:600;letter-spacing:-.01em;color:#EDF2F7;white-space:nowrap}
-      .head-sub{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:#6C7A8E}
-      .head-actions{display:flex;align-items:center;gap:6px;flex-shrink:0}
-      .toolbar{display:flex;flex-direction:column;gap:6px;padding:8px 13px;background:#0E131A;border-bottom:1px solid #263242;flex-shrink:0}
-      .toolbar-row{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
-      .filter-tabs{display:inline-flex;align-items:center;gap:4px;padding:3px;border-radius:8px;background:#18202C;border:1px solid #263242}
-      .ftab{min-height:26px;padding:0 9px;border:0;border-radius:6px;background:transparent;color:#9AA6B8;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;font-weight:500;cursor:pointer;transition:all .15s ease}
-      .ftab:hover{color:#EDF2F7}
-      .ftab.active{background:#1E2937;color:#EDF2F7;box-shadow:inset 0 0 0 1px #36465C}
-      .toggles{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap}
-      .tbtn{display:inline-flex;align-items:center;gap:4px;min-height:26px;padding:0 8px;border-radius:7px;background:#18202C;border:1px solid #263242;color:#9AA6B8;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;font-weight:600;cursor:pointer}
-      .tbtn.on-blue{background:rgba(45,156,219,.16);border-color:rgba(45,156,219,.5);color:#8CCDEE}
-      .tbtn.on-green{background:rgba(46,184,114,.15);border-color:rgba(46,184,114,.45);color:#6EE7B7}
-      .toolbar-meta{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;color:#6C7A8E;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-      .link-btn{background:none;border:0;padding:0;color:#8CCDEE;font-family:inherit;font-size:10.5px;cursor:pointer;text-decoration:underline}
-      .body{padding:12px;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;touch-action:pan-y;display:flex;flex-direction:column;gap:10px}
-      .foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 14px;background:#121821;border-top:1px solid #263242;flex-shrink:0}
-      .wg-link{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:500;color:#8CCDEE;text-decoration:none;transition:color .15s ease}
-      .wg-link:hover{color:#EDF2F7;text-decoration:underline}
-      .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:38px;min-height:38px;margin:0;padding:0 12px;border-radius:8px;background:#2D9CDB;color:#07131D;border:1px solid transparent;font-size:12.5px;font-weight:600;line-height:1;cursor:pointer;text-decoration:none;white-space:nowrap;transition:background-color .15s ease,border-color .15s ease}
-      .btn:hover{background:#2384BD}
-      .btn.sec{background:#18202C;color:#EDF2F7;border-color:#263242}
-      .btn.sec:hover{background:#1E2937;border-color:#36465C}
-      .icon-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-width:34px;min-height:34px;padding:0 9px;border-radius:8px;background:#18202C;color:#9AA6B8;border:1px solid #263242;font-size:12px;font-weight:500;cursor:pointer;transition:color .15s ease,border-color .15s ease,background-color .15s ease}
-      .icon-btn:hover{color:#EDF2F7;background:#1E2937;border-color:#36465C}
-      .mini-btn{display:inline-flex;align-items:center;justify-content:center;min-height:24px;padding:0 7px;border-radius:6px;background:#18202C;color:#9AA6B8;border:1px solid #263242;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;cursor:pointer;transition:all .15s ease}
-      .mini-btn:hover{color:#EDF2F7;border-color:#36465C}
-      .card{background:#121821;border:1px solid #263242;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:9px}
-      .card.is-filtered{opacity:.66;border-style:dashed}
-      .card-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
-      .card-mini-actions{display:inline-flex;align-items:center;gap:5px;flex-shrink:0}
-      .badges{display:flex;align-items:center;gap:5px;min-width:0;flex:1 1 auto;flex-wrap:wrap}
-      .tag{display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;font-weight:600;letter-spacing:.03em;background:rgba(45,156,219,.14);border:1px solid rgba(45,156,219,.4);color:#2D9CDB;flex-shrink:0}
-      .tag.mp4{background:#10291D;border-color:rgba(46,184,114,.38);color:#2EB872}
-      .tag.size{background:#18202C;border-color:#36465C;color:#CBD5E1}
-      .tag.ok{background:rgba(46,184,114,.14);border-color:rgba(46,184,114,.45);color:#6EE7B7}
-      .tag.warn{background:rgba(224,159,62,.15);border-color:rgba(224,159,62,.45);color:#FCD34D}
-      .tag.bad{background:rgba(224,90,90,.16);border-color:rgba(224,90,90,.48);color:#FCA5A5}
-      .src-tag{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;color:#6C7A8E;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-      .stream-title{font-size:13.5px;font-weight:700;color:#EDF2F7;line-height:1.35;overflow-wrap:anywhere;word-break:break-word}
-      .stream-host{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;font-weight:500;color:#9AA6B8;overflow-wrap:anywhere;word-break:break-word}
-      .stream-url{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;line-height:1.45;color:#CBD5E1;background:#18202C;border:1px solid #263242;border-radius:7px;padding:7px 9px;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-all;user-select:all;-webkit-user-select:all}
-      .dlg-backdrop{position:absolute;inset:0;z-index:20;background:rgba(7,10,15,.78);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:14px;animation:fadeIn .12s ease-out}
-      .dlg{width:100%;max-width:392px;background:#121821;border:1px solid #36465C;border-radius:12px;box-shadow:0 18px 46px rgba(0,0,0,.65);padding:14px;display:flex;flex-direction:column;gap:10px}
-      .dlg-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
-      .dlg-title{font-size:14px;font-weight:700;color:#EDF2F7}
-      .dlg-meta{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:#8CCDEE;line-height:1.35}
-      .dlg-lbl{font-size:11.5px;font-weight:600;color:#CBD5E1}
-      .dlg-input-wrap{display:flex;align-items:center;gap:6px}
-      .dlg-input{flex:1 1 auto;min-width:0;height:38px;padding:0 10px;border-radius:8px;background:#18202C;color:#EDF2F7;border:1px solid #36465C;font-family:inherit;font-size:13px;outline:none;transition:border-color .15s ease}
-      .dlg-input:focus{border-color:#2D9CDB;box-shadow:0 0 0 2px rgba(45,156,219,.22)}
-      .dlg-ext{display:inline-flex;align-items:center;justify-content:center;height:38px;padding:0 10px;border-radius:8px;background:#18202C;border:1px solid #263242;color:#9AA6B8;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;font-weight:600;flex-shrink:0}
-      .dlg-chips-hdr{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;color:#6C7A8E}
-      .dlg-chips{display:flex;flex-wrap:wrap;gap:5px;max-height:102px;overflow-y:auto}
-      .dlg-chip{display:inline-flex;align-items:center;gap:5px;max-width:100%;padding:4px 8px;border-radius:7px;background:#18202C;border:1px solid #263242;color:#CBD5E1;font-size:11px;cursor:pointer;text-align:left;transition:border-color .15s ease,background-color .15s ease}
-      .dlg-chip:hover{border-color:#2D9CDB;background:#1E2937}
-      .dlg-chip-src{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9.5px;color:#8CCDEE;flex-shrink:0}
-      .dlg-chip-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-      .dlg-err{font-size:11.5px;color:#FCA5A5;min-height:0}
-      .dlg-err:empty{display:none}
-      .dlg-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:2px}
-      .dlg-actions .btn{flex:1 1 auto}
-      .controls{display:flex;flex-wrap:wrap;gap:6px;align-items:stretch}
-      .controls .btn{flex:1 1 auto}
-      select{-webkit-appearance:none;appearance:none;height:38px;min-height:38px;margin:0;padding:0 28px 0 11px;border-radius:8px;background-color:#18202C;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239AA6B8' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 9px center;color:#EDF2F7;border:1px solid #36465C;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;font-weight:600;line-height:1;flex:0 0 auto;cursor:pointer}
-      .vgrid{display:flex;flex-wrap:wrap;gap:6px}
-      .vgrid:empty{display:none}
-      .vbtn{min-height:34px;padding:4px 10px;border-radius:7px;background:#18202C;color:#EDF2F7;border:1px solid #36465C;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;font-weight:500;cursor:pointer;transition:background-color .15s ease,border-color .15s ease,color .15s ease;display:inline-flex;align-items:center;gap:6px}
-      .vbtn:hover{background:#1E2937;border-color:#2D9CDB;color:#8CCDEE}
-      .vbtn.active{background:rgba(45,156,219,.18);border-color:#2D9CDB;color:#EDF2F7}
-      .vbtn-size{color:#8CCDEE;font-weight:600}
-      .selected-info{background:#18202C;border:1px solid #36465C;border-radius:8px;padding:8px 10px;display:flex;flex-direction:column;gap:4px;font-size:11.5px}
-      .selected-info-row{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#CBD5E1}
-      .selected-info-url{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;color:#9AA6B8;overflow-wrap:anywhere;word-break:break-all;line-height:1.35}
-      .msg{font-size:11.5px;line-height:1.4;color:#9AA6B8}
-      .msg:empty{display:none}
-      .msg.ok{color:#2EB872}
-      .msg.err{color:#E05A5A}
-      .auth-note{background:#18202C;border:1px solid #263242;border-radius:9px;padding:10px 12px;font-size:12.5px;line-height:1.5;color:#9AA6B8}
-      .empty{padding:20px 12px;text-align:center;color:#9AA6B8;background:#121821;border:1px dashed #263242;border-radius:10px;font-size:12.5px}
-    </style>`;
+    if (!rootEl) return;
+    const prevScroll = rootEl.querySelector(".body")?.scrollTop || 0;
+    const all = orderedItems();
+    const visible = smartFilterEnabled && !showFilteredItems ? all.filter((x) => !smartBucket(x).filtered) : all;
+    const filteredCount = smartFilterEnabled ? all.length - all.filter((x) => !smartBucket(x).filtered).length : 0;
+    const counts = { all: visible.length, hls: 0, mp4: 0, abyss: 0, torrent: 0 };
+    for (const x of visible) counts[x.kind] = (counts[x.kind] || 0) + 1;
+    const list = streamFilter === "all" ? visible : visible.filter((x) => x.kind === streamFilter);
+    const healthyCount = all.filter((x) => smartBucket(x).tier === 0).length;
 
     if (!panelOpen) {
       if (!authToken) {
-        shadow.innerHTML = `${style}<button class="pill locked" id="toggleBtn" type="button"><span class="pill-dot"></span><span>HLS Sign In</span></button>`;
-        shadow.getElementById("toggleBtn").onclick = (e) => {
-          e.stopPropagation();
-          panelOpen = true;
-          renderUi();
-        };
-        return;
+        rootEl.innerHTML = `<button class="pill locked" id="toggleBtn" type="button"><span class="pill-dot"></span><span>HLS Sign In</span></button>`;
+      } else {
+        const q = counts.all === 0 && !document.querySelector("video,iframe") ? " quiet" : "";
+        const badge = counts.all > 0 ? `<span class="pill-count${healthyCount ? " ok" : ""}">${counts.all}</span>` : "";
+        rootEl.innerHTML = `<button class="pill${q}" id="toggleBtn" type="button"><span>HLS</span>${badge}</button>`;
       }
-
-      const isQuiet = count === 0 && !hasVideoOrIframe;
-      shadow.innerHTML = count > 0
-        ? `${style}<button class="pill${isQuiet ? " quiet" : ""}" id="toggleBtn" type="button">${brandSvg}<span>HLS</span><span class="pill-count${healthyCount > 0 ? " ok" : ""}">${count}</span></button>`
-        : `${style}<button class="pill${isQuiet ? " quiet" : ""}" id="toggleBtn" type="button">${brandSvg}<span>HLS</span></button>`;
-
-      shadow.getElementById("toggleBtn").onclick = (e) => {
-        e.stopPropagation();
-        panelOpen = true;
-        renderUi();
-      };
+      rootEl.querySelector("#toggleBtn").onclick = (e) => { e.stopPropagation(); panelOpen = true; renderUi(); };
       return;
     }
 
+    const closePanel = () => { nameDialogState = null; panelOpen = false; renderUi(); };
     if (!authToken) {
-      shadow.innerHTML = `${style}
-        <div class="scrim" id="scrim"></div>
-        <div class="panel" id="panelBox" role="dialog" aria-label="NestHub Sign In">
-          <div class="head">
-            <div class="head-brand">${brandSvg}<div><div class="head-title">NestHub</div><div class="head-sub">${escHtml(parsedServer.host)}</div></div></div>
-            <button class="icon-btn" id="closeBtn" type="button" aria-label="Close panel">${closeSvg}</button>
-          </div>
-          <div class="body">
-            <div class="auth-note">Sign in at <strong style="color:#EDF2F7;">${escHtml(parsedServer.host)}/login</strong> to enable content-based stream detection and popup shield.</div>
-            <div class="controls">
-              <button class="btn" id="loginOpenBtn" type="button">Open Sign In</button>
-              <button class="btn sec" id="recheckBtn" type="button">I Logged In</button>
-            </div>
-          </div>
-          <div class="foot">
-            <a class="wg-link" href="${SERVER_ORIGIN}" target="_blank" rel="noopener">${dashSvg}<span>Open NestHub Dashboard</span></a>
-          </div>
-        </div>`;
-      const closePanel = () => {
-      nameDialogState = null;
-      uiDirtyDuringDialog = false;
-      panelOpen = false;
-      renderUi();
-    };
-      const scrimEl = shadow.getElementById("scrim");
-      const panelEl = shadow.getElementById("panelBox");
-      scrimEl.onclick = closePanel;
-      shadow.getElementById("closeBtn").onclick = closePanel;
-      panelEl.onclick = (e) => e.stopPropagation();
-      bindScrollIsolation(scrimEl, panelEl);
-      shadow.getElementById("loginOpenBtn").onclick = () => openExternalSafely(`${SERVER_ORIGIN}/login`);
-      shadow.getElementById("recheckBtn").onclick = async () => {
-        authToken = await GM.getValue(TOKEN_KEY, "");
-        if (authToken) {
-          startDetector();
-          startBurstScan(15000);
-        }
-        renderUi();
-      };
+      rootEl.innerHTML = `<div class="scrim" id="scrim"></div><div class="panel" role="dialog"><div class="head"><div class="brand"><div class="title">NestHub</div><div class="sub">${esc(parsedServer.host)}</div></div><button class="ibtn" id="closeBtn" type="button">&times;</button></div><div class="body"><div class="note">Sign in at <strong>${esc(parsedServer.host)}/login</strong> to enable stream detection and popup shield.</div><div class="row"><button class="btn" id="loginBtn" type="button">Open Sign In</button><button class="btn sec" id="recheckBtn" type="button">I Logged In</button></div></div><div class="foot"><a class="wg" href="${SERVER_ORIGIN}" target="_blank" rel="noopener">Open NestHub Dashboard</a></div></div>`;
+      rootEl.querySelector("#scrim").onclick = closePanel;
+      rootEl.querySelector("#closeBtn").onclick = closePanel;
+      rootEl.querySelector("#loginBtn").onclick = () => openSafe(`${SERVER_ORIGIN}/login`);
+      rootEl.querySelector("#recheckBtn").onclick = async () => { authToken = String(await gmGet(TOKEN_KEY, "") || ""); if (authToken) { startDetector(); startBurst(15000); } renderUi(); };
       return;
     }
 
-    const buildSelectedInfoHtml = (item) => {
-      if (!Array.isArray(item.variants) || item.selectedVariantIdx === null || item.selectedVariantIdx === undefined) {
-        return "";
-      }
-      const v = item.variants[item.selectedVariantIdx];
-      if (!v) return "";
-      const meta = item.inspectMeta || {};
-      const estSize = v.estimated_bytes ? `~${formatBytesJs(v.estimated_bytes)}` : "Size n/a";
-      const rateStr = v.bandwidth
-        ? (v.bandwidth >= 1000000 ? `${(v.bandwidth / 1000000).toFixed(1)} Mbps` : `${Math.round(v.bandwidth / 1000)} kbps`)
-        : "";
-      const durStr = meta.duration_secs ? formatDurJs(meta.duration_secs) : "";
-      const segStr = meta.segment_count ? `${meta.segment_count} segs` : "";
-      const encStr = meta.encrypted ? "AES-128" : "";
-      const topLeft = [v.resolution || v.label, rateStr, v.codecs].filter(Boolean).join(" · ");
-      const bottomMeta = [estSize, durStr, segStr, encStr].filter(Boolean).join(" · ");
-      return `
-        <div class="selected-info">
-          <div class="selected-info-row">
-            <strong>${escHtml(topLeft)}</strong>
-            <span style="color:#6EE7B7;font-weight:600;">${escHtml(bottomMeta)}</span>
-          </div>
-          <div class="selected-info-url">${escHtml(v.url)}</div>
-        </div>`;
-    };
-
-    const itemsHtml = list.map((item, idx) => {
-      const smart = evaluateSmartBucket(item);
-      const meta = item.inspectMeta || {};
-      const varHtml = Array.isArray(item.variants) && item.variants.length
-        ? item.variants.map((v, vi) => {
-            const isSel = item.selectedVariantIdx === vi;
-            const szTxt = v.estimated_bytes ? `<span class="vbtn-size">~${escHtml(formatBytesJs(v.estimated_bytes))}</span>` : "";
-            const mainTxt = escHtml(v.resolution || v.label || `Stream ${vi + 1}`);
-            return `<button class="vbtn ${isSel ? "active" : ""}" type="button" data-item="${idx}" data-v="${vi}"><span>${mainTxt}</span>${szTxt}</button>`;
-          }).join("")
-        : "";
-      const selInfoHtml = buildSelectedInfoHtml(item);
-      const selVariant = Array.isArray(item.variants) && item.selectedVariantIdx !== null ? item.variants[item.selectedVariantIdx] : null;
-      let dlLabel = "Download";
-      if (selVariant && selVariant.estimated_bytes) {
-        dlLabel = `Download (~${formatBytesJs(selVariant.estimated_bytes)})`;
-      } else if (selVariant && (selVariant.resolution || selVariant.bandwidth)) {
-        dlLabel = `Download (${selVariant.resolution || `${Math.round(selVariant.bandwidth / 1000)}k`})`;
-      } else if (item.fileSize) {
-        dlLabel = `Download (${formatBytesJs(item.fileSize)})`;
-      }
+    const cards = list.map((item, idx) => {
+      const sb = smartBucket(item), m = item.inspectMeta || {}, sz = item.fileSize || m.estimated_bytes;
+      const selV = Array.isArray(item.variants) && item.selectedVariantIdx != null ? item.variants[item.selectedVariantIdx] : null;
+      const tagCls = item.kind === "abyss" ? "a" : (item.kind === "mp4" || item.kind === "torrent" ? "g" : "");
+      const extLabel = item.kind === "abyss" ? "ABYSS" : item.kind === "torrent" ? (/^magnet:/i.test(item.url) ? "MAGNET" : "TORRENT") : item.kind === "hls" ? (/\.m3u8(\?|#|$)/i.test(item.url) ? ".M3U8" : "HLS") : (m.content_format || "VIDEO").toUpperCase();
+      const hPill = m.health_status === "healthy" ? `<span class="tag g">${m.segments_probed ? `${m.segments_healthy}/${m.segments_probed} OK` : "OK"}</span>`
+        : m.health_status === "degraded" ? `<span class="tag w">${m.segments_healthy}/${m.segments_probed} OK</span>`
+        : m.health_status === "broken" ? `<span class="tag b">BROKEN</span>`
+        : sb.filtered ? `<span class="tag w">${esc(sb.reason)}</span>`
+        : item.probing ? `<span class="tag s">Probing...</span>` : "";
+      const vHtml = Array.isArray(item.variants) && item.variants.length
+        ? item.variants.map((v, vi) => `<button class="vbtn${item.selectedVariantIdx === vi ? " active" : ""}" type="button" data-i="${idx}" data-v="${vi}">${esc(v.resolution || v.label)}${v.estimated_bytes ? ` · ~${esc(fmtBytes(v.estimated_bytes))}` : ""}</button>`).join("") : "";
       const cVal = item.selectedConns || "8";
-      const summary = formatStreamSummary(item.url);
-      const knownBytes = item.fileSize || meta.estimated_bytes;
-      const sizePill = knownBytes ? `<span class="tag size">~${escHtml(formatBytesJs(knownBytes))}</span>` : "";
-      const extKind = item.kind === "torrent"
-        ? (/^magnet:/i.test(item.url) ? "MAGNET" : "TORRENT")
-        : (item.kind === "hls"
-            ? (/\.m3u8(\?|#|$)/i.test(item.url) ? ".M3U8" : "HLS·CONTENT")
-            : (meta.content_format ? meta.content_format.toUpperCase() : "VIDEO"));
-
-      let healthPill = "";
-      if (meta.health_status === "healthy") {
-        const okTxt = meta.segments_probed ? `${meta.segments_healthy}/${meta.segments_probed} OK` : "Verified";
-        healthPill = `<span class="tag ok">${escHtml(okTxt)}</span>`;
-      } else if (meta.health_status === "degraded") {
-        healthPill = `<span class="tag warn">${escHtml(`${meta.segments_healthy}/${meta.segments_probed} OK`)}</span>`;
-      } else if (meta.health_status === "broken") {
-        healthPill = `<span class="tag bad">BROKEN</span>`;
-      } else if (smart.filtered) {
-        healthPill = `<span class="tag warn">${escHtml(smart.reason)}</span>`;
-      } else if (item.probing) {
-        healthPill = `<span class="tag size">Probing...</span>`;
-      }
-
-      const inspectLabel = item.kind === "hls" ? "Qualities" : "File Size";
-      const statusText = item.infoMsg || meta.health_note || (smart.filtered ? smart.reason : "");
-      const statusCls = item.infoErr || meta.health_status === "broken"
-        ? "err"
-        : (item.infoOk || meta.health_status === "healthy" ? "ok" : "");
-
-      const cardTitle = resolveBestStreamTitle(item, selVariant?.url || item.url);
-      const controlsHtml = item.kind === "torrent"
-        ? `<div class="controls">
-             <button class="btn" type="button" data-aria2-send="${idx}" id="dl_btn_${idx}">${dlSvg}<span>Send to Aria2</span></button>
-             <a class="btn sec" href="${SERVER_ORIGIN}/ariang/" target="_blank" rel="noopener">${dashSvg}<span>Aria2 UI</span></a>
-           </div>`
-        : `<div class="controls">
-             <select id="conn_${idx}" aria-label="Download connections">
-               <option value="4" ${cVal === "4" ? "selected" : ""}>4x</option>
-               <option value="8" ${cVal === "8" ? "selected" : ""}>8x</option>
-               <option value="16" ${cVal === "16" ? "selected" : ""}>16x</option>
-               <option value="32" ${cVal === "32" ? "selected" : ""}>32x</option>
-             </select>
-             <button class="btn sec" type="button" data-inspect="${idx}">${layersSvg}<span>${inspectLabel}</span></button>
-             <button class="btn" type="button" data-dl="${idx}" id="dl_btn_${idx}">${dlSvg}<span>${escHtml(dlLabel)}</span></button>
-           </div>`;
-      return `
-      <div class="card${smart.filtered ? " is-filtered" : ""}">
-        <div class="card-top">
-          <div class="badges">
-            <span class="tag ${item.kind === "mp4" || item.kind === "torrent" ? "mp4" : ""}">${escHtml(extKind)}</span>
-            ${healthPill}
-            ${sizePill}
-            <span class="src-tag">${escHtml(summary.host)} · ${escHtml(item.source)}</span>
-          </div>
-          <div class="card-mini-actions">
-            ${item.kind === "torrent" ? "" : `<button class="mini-btn" type="button" data-rename="${idx}" title="Rename video file">Rename</button>`}
-            <button class="mini-btn" type="button" data-copy="${idx}" title="Copy full URL">Copy</button>
-            <button class="mini-btn" type="button" data-dismiss="${idx}" title="Hide URL">&times;</button>
-          </div>
+      const connOpts = (item.kind === "abyss" ? [2, 4, 8, 12, 16] : [4, 8, 16, 32]).map((n) => `<option value="${n}"${String(n) === cVal ? " selected" : ""}>${n}x</option>`).join("");
+      const dlText = selV?.estimated_bytes ? `Download (~${fmtBytes(selV.estimated_bytes)})` : selV ? `Download (${selV.resolution || selV.label})` : sz ? `Download (${fmtBytes(sz)})` : "Download";
+      const controls = item.kind === "torrent"
+        ? `<div class="row"><button class="btn" type="button" data-aria2="${idx}">Send to Aria2</button><a class="btn sec" href="${SERVER_ORIGIN}/ariang/" target="_blank" rel="noopener">Aria2 UI</a></div>`
+        : `<div class="row"><select id="conn_${idx}">${connOpts}</select><button class="btn sec" type="button" data-insp="${idx}">${item.kind === "mp4" ? "Size" : "Qualities"}</button><button class="btn" type="button" data-dl="${idx}" id="dl_${idx}">${esc(dlText)}</button></div>`;
+      const statusTxt = item.infoMsg || m.health_note || (sb.filtered ? sb.reason : "");
+      const statusCls = item.infoErr || m.health_status === "broken" ? "err" : (item.infoOk || m.health_status === "healthy" ? "ok" : "");
+      return `<div class="card${sb.filtered ? " filt" : ""}">
+        <div class="row" style="justify-content:space-between">
+          <div class="badges"><span class="tag ${tagCls}">${esc(extLabel)}</span>${hPill}${sz ? `<span class="tag s">~${esc(fmtBytes(sz))}</span>` : ""}<span class="mono">${esc(item.source)}</span></div>
+          <div class="row">${item.kind === "torrent" ? "" : `<button class="mini" type="button" data-ren="${idx}">Rename</button>`}<button class="mini" type="button" data-cp="${idx}">Copy</button><button class="mini" type="button" data-rm="${idx}">&times;</button></div>
         </div>
-        <div class="stream-title" title="${escHtml(cardTitle)}">${escHtml(cardTitle)}</div>
-        <div class="stream-host">${escHtml(summary.leaf)}</div>
-        <div class="stream-url">${escHtml(item.url)}</div>
-        ${controlsHtml}
-        <div id="var_${idx}" class="vgrid">${varHtml}</div>
-        <div id="sel_${idx}">${selInfoHtml}</div>
-        <div id="msg_${idx}" class="msg ${statusCls}">${escHtml(statusText)}</div>
+        <div class="stitle">${esc(bestTitle(item, selV?.url || item.url))}</div>
+        <div class="surl">${esc(item.url)}</div>
+        ${controls}
+        <div class="vgrid" id="var_${idx}">${vHtml}</div>
+        <div class="msg ${statusCls}" id="msg_${idx}">${esc(statusTxt)}</div>
       </div>`;
     }).join("");
 
-    const emptyMsg = allStreams.length === 0
-      ? 'No streams detected yet. Start video playback and tap <strong>Scan</strong>.'
-      : (filteredCount > 0 && !showFilteredItems
-          ? `All ${filteredCount} detected item(s) were filtered (broken chunks / small preview). Tap <strong>Show hidden</strong> below.`
-          : `No ${streamFilter === "hls" ? "HLS" : "Video"} streams match this filter.`);
+    const dlgHtml = nameDialogState ? `<div class="dlg-bg" id="dlgBg"><form class="dlg" id="dlgForm">
+      <div class="row" style="justify-content:space-between"><strong>${nameDialogState.renameOnly ? "Set Video Name" : "Name & Send Download"}</strong><button class="ibtn" type="button" id="dlgX">&times;</button></div>
+      <div class="mono" style="color:#8CCDEE">${esc(nameDialogState.metaLine)}</div>
+      <div class="row"><input class="dlg-in" id="nameDlgIn" type="text" maxlength="120" value="${esc(nameDialogState.draftName)}" autocomplete="off" spellcheck="false" /><span class="mono">.mp4</span></div>
+      ${nameDialogState.candidates.length > 1 ? `<div class="row">${nameDialogState.candidates.map((c, i) => `<button class="chip" type="button" data-pick="${i}">${esc(c.source)}: ${esc(c.name)}</button>`).join("")}</div>` : ""}
+      <div class="msg err" id="dlgErr">${esc(nameDialogState.errMsg || "")}</div>
+      <div class="row"><button class="btn sec" type="button" id="dlgCancel">Cancel</button><button class="btn" type="submit">${nameDialogState.renameOnly ? "Save" : "Start Download"}</button></div>
+    </form></div>` : "";
 
-    const hiddenToggleHtml = filteredCount > 0
-      ? `<button class="link-btn" id="toggleHiddenBtn" type="button">${showFilteredItems ? `Hide filtered (${filteredCount})` : `Show hidden (${filteredCount})`}</button>`
-      : "";
+    const emptyTxt = !all.length ? 'No streams detected yet. Start playback and tap <strong>Scan</strong>.'
+      : (filteredCount && !showFilteredItems ? `All ${filteredCount} item(s) filtered. Tap <strong>Show hidden</strong>.` : `No ${streamFilter.toUpperCase()} items match this filter.`);
+    const extraTabs = (counts.abyss ? `<button class="ftab${streamFilter === "abyss" ? " active" : ""}" data-f="abyss" type="button">Abyss (${counts.abyss})</button>` : "") +
+      (counts.torrent ? `<button class="ftab${streamFilter === "torrent" ? " active" : ""}" data-f="torrent" type="button">BT (${counts.torrent})</button>` : "");
 
-    let dlgHtml = "";
-    if (nameDialogState) {
-      const chipsHtml = Array.isArray(nameDialogState.candidates) && nameDialogState.candidates.length > 1
-        ? `<div class="dlg-chips-hdr">Detected suggestions (tap to use):</div>
-           <div class="dlg-chips">
-             ${nameDialogState.candidates.map((c, ci) => `<button class="dlg-chip" type="button" data-pick-name="${ci}" title="${escHtml(c.name)}"><span class="dlg-chip-src">${escHtml(c.source)}</span><span class="dlg-chip-txt">${escHtml(c.name)}</span></button>`).join("")}
-           </div>`
-        : "";
-      const dlgHeading = nameDialogState.renameOnly ? "Set Video Name" : "Name & Send Download";
-      const submitTxt = nameDialogState.renameOnly ? "Save Name" : "Start Download";
-      dlgHtml = `
-        <div class="dlg-backdrop" id="nameDlgBackdrop">
-          <form class="dlg" id="nameDlgForm">
-            <div class="dlg-head">
-              <div class="dlg-title">${dlgHeading}</div>
-              <button class="icon-btn" type="button" id="nameDlgClose" aria-label="Cancel">${closeSvg}</button>
-            </div>
-            <div class="dlg-meta">${escHtml(nameDialogState.metaLine)}</div>
-            <label class="dlg-lbl" for="nameDialogInput">Download file name</label>
-            <div class="dlg-input-wrap">
-              <input class="dlg-input" id="nameDialogInput" type="text" maxlength="120" value="${escHtml(nameDialogState.draftName)}" placeholder="Enter movie or video name" autocomplete="off" spellcheck="false" />
-              <span class="dlg-ext">.mp4</span>
-            </div>
-            ${chipsHtml}
-            <div class="dlg-err" id="nameDlgErr">${escHtml(nameDialogState.errMsg || "")}</div>
-            <div class="dlg-actions">
-              <button class="btn sec" type="button" id="nameDlgCancel">Cancel</button>
-              <button class="btn" type="submit" id="nameDlgSubmit">${dlSvg}<span>${submitTxt}</span></button>
-            </div>
-          </form>
-        </div>`;
-    }
-
-    shadow.innerHTML = `${style}
-      <div class="scrim" id="scrim"></div>
-      <div class="panel" id="panelBox" role="dialog" aria-label="NestHub Control Panel">
+    rootEl.innerHTML = `<div class="scrim" id="scrim"></div>
+      <div class="panel" id="panel" role="dialog">
         ${dlgHtml}
-        <div class="head">
-          <div class="head-brand">
-            ${brandSvg}
-            <div>
-              <div class="head-title">NestHub</div>
-              <div class="head-sub">${escHtml(parsedServer.host)} · ${allCount} active</div>
-            </div>
-          </div>
-          <div class="head-actions">
-            <button class="icon-btn" id="rescanBtn" type="button" title="Content-scan streams">${scanSvg}<span>Scan</span></button>
-            <button class="icon-btn" id="dashBtn" type="button" title="Open Web UI">${dashSvg}<span>UI</span></button>
-            <button class="icon-btn" id="closeBtn" type="button" aria-label="Close panel">${closeSvg}</button>
-          </div>
+        <div class="head"><div class="brand"><div><div class="title">NestHub</div><div class="sub">${esc(parsedServer.host)} · ${counts.all} active</div></div></div>
+          <div class="row"><button class="ibtn" id="scanBtn" type="button">Scan</button><button class="ibtn" id="dashBtn" type="button">UI</button><button class="ibtn" id="closeBtn" type="button">&times;</button></div>
         </div>
         <div class="toolbar">
-          <div class="toolbar-row">
-            <div class="filter-tabs" role="tablist" aria-label="Filter stream kind">
-              <button class="ftab ${streamFilter === "all" ? "active" : ""}" data-filter="all" type="button">All (${allCount})</button>
-              <button class="ftab ${streamFilter === "hls" ? "active" : ""}" data-filter="hls" type="button">HLS (${hlsCount})</button>
-              <button class="ftab ${streamFilter === "mp4" ? "active" : ""}" data-filter="mp4" type="button">Video (${mp4Count})</button>
-              ${torrentCount > 0 ? `<button class="ftab ${streamFilter === "torrent" ? "active" : ""}" data-filter="torrent" type="button">BT (${torrentCount})</button>` : ""}
+          <div class="row" style="justify-content:space-between">
+            <div class="tabs">
+              <button class="ftab${streamFilter === "all" ? " active" : ""}" data-f="all" type="button">All (${counts.all})</button>
+              <button class="ftab${streamFilter === "hls" ? " active" : ""}" data-f="hls" type="button">HLS (${counts.hls})</button>
+              <button class="ftab${streamFilter === "mp4" ? " active" : ""}" data-f="mp4" type="button">Video (${counts.mp4})</button>
+              ${extraTabs}
             </div>
-            <div class="toggles">
-              <button class="tbtn ${smartFilterEnabled ? "on-blue" : ""}" id="smartBtn" type="button" title="Filter broken & <2MB preview files by actual content">Smart ${smartFilterEnabled ? "ON" : "OFF"}</button>
-              <button class="tbtn ${shieldEnabled ? "on-green" : ""}" id="shieldBtn" type="button" title="Block play/pause click popups & overlays">${shieldSvg}<span>Shield${popupsBlockedCount ? ` (${popupsBlockedCount})` : ""}</span></button>
+            <div class="row">
+              <button class="tbtn${smartFilterEnabled ? " blue" : ""}" id="smartBtn" type="button">Smart ${smartFilterEnabled ? "ON" : "OFF"}</button>
+              <button class="tbtn${shieldEnabled ? " green" : ""}" id="shieldBtn" type="button">Shield${popupsBlockedCount ? ` (${popupsBlockedCount})` : ""}</button>
             </div>
           </div>
-          <div class="toolbar-meta">
-            <span>${popupsBlockedCount} popups · ${adBlockedCount} ads blocked</span>
-            ${hiddenToggleHtml}
+          <div class="row mono" style="justify-content:space-between">
+            <span id="statsMeta">${popupsBlockedCount} popups · ${adBlockedCount} ads blocked</span>
+            ${filteredCount ? `<button class="link" id="hidBtn" type="button">${showFilteredItems ? `Hide filtered (${filteredCount})` : `Show hidden (${filteredCount})`}</button>` : ""}
           </div>
         </div>
-        <div class="body">
-          ${itemsHtml || `<div class="empty">${emptyMsg}</div>`}
-        </div>
-        <div class="foot">
-          <a class="wg-link" href="${SERVER_ORIGIN}" target="_blank" rel="noopener">${dashSvg}<span>Open NestHub Dashboard</span></a>
-        </div>
+        <div class="body">${cards || `<div class="empty">${emptyTxt}</div>`}</div>
+        <div class="foot"><a class="wg" href="${SERVER_ORIGIN}" target="_blank" rel="noopener">Open NestHub Dashboard</a></div>
       </div>`;
 
-    const closePanel = () => {
-      nameDialogState = null;
-      uiDirtyDuringDialog = false;
-      panelOpen = false;
+    const scrim = rootEl.querySelector("#scrim"), panel = rootEl.querySelector("#panel"), body = panel?.querySelector(".body");
+    if (body && prevScroll > 0) body.scrollTop = prevScroll;
+    scrim.onclick = closePanel;
+    scrim.addEventListener("touchmove", (e) => { e.preventDefault(); e.stopPropagation(); }, { passive: false });
+    panel.onclick = (e) => e.stopPropagation();
+    rootEl.querySelector("#closeBtn").onclick = closePanel;
+    rootEl.querySelector("#dashBtn").onclick = () => openSafe(SERVER_ORIGIN);
+    rootEl.querySelector("#scanBtn").onclick = () => {
+      probedUrls.clear(); startBurst(15000);
+      for (let i = 0; i < window.frames.length; i++) try { window.frames[i].postMessage({ action: MSG.TOUCH }, "*"); } catch (_) {}
+    };
+    rootEl.querySelector("#smartBtn").onclick = async () => { smartFilterEnabled = !smartFilterEnabled; await gmSet(SMART_KEY, smartFilterEnabled); renderUi(); };
+    rootEl.querySelector("#shieldBtn").onclick = async () => {
+      shieldEnabled = !shieldEnabled; await gmSet(SHIELD_KEY, shieldEnabled);
+      window.dispatchEvent(new CustomEvent("__nh_shield_set", { detail: shieldEnabled }));
+      for (let i = 0; i < window.frames.length; i++) try { window.frames[i].postMessage({ action: MSG.SHIELD, enabled: shieldEnabled }, "*"); } catch (_) {}
+      if (shieldEnabled) sweepOverlays();
       renderUi();
     };
-    const scrimEl = shadow.getElementById("scrim");
-    const panelEl = shadow.getElementById("panelBox");
-    scrimEl.onclick = closePanel;
-    shadow.getElementById("closeBtn").onclick = closePanel;
-    panelEl.onclick = (e) => e.stopPropagation();
-    bindScrollIsolation(scrimEl, panelEl);
-    const bodyEl = panelEl?.querySelector(".body");
-    if (bodyEl && prevBodyScrollTop > 0) bodyEl.scrollTop = prevBodyScrollTop;
-    shadow.getElementById("dashBtn").onclick = () => openExternalSafely(SERVER_ORIGIN);
-
-    shadow.querySelectorAll("[data-filter]").forEach((fbtn) => {
-      fbtn.onclick = () => {
-        streamFilter = fbtn.getAttribute("data-filter") || "all";
+    const hidBtn = rootEl.querySelector("#hidBtn"); if (hidBtn) hidBtn.onclick = () => { showFilteredItems = !showFilteredItems; renderUi(); };
+    rootEl.querySelectorAll("[data-f]").forEach((b) => { b.onclick = () => { streamFilter = b.dataset.f || "all"; renderUi(); }; });
+    rootEl.querySelectorAll("[data-cp]").forEach((b) => {
+      b.onclick = async () => {
+        const it = list[Number(b.dataset.cp)]; if (!it) return;
+        const u = (it.variants && it.selectedVariantIdx != null && it.variants[it.selectedVariantIdx]?.url) || it.url;
+        try { await navigator.clipboard.writeText(u); b.textContent = "Copied"; setTimeout(() => { b.textContent = "Copy"; }, 1200); } catch (_) {}
+      };
+    });
+    rootEl.querySelectorAll("[data-rm]").forEach((b) => { b.onclick = () => { const it = list[Number(b.dataset.rm)]; if (it) { it.dismissed = true; renderUi(); } }; });
+    list.forEach((it, idx) => { const s = rootEl.querySelector(`#conn_${idx}`); if (s) s.onchange = () => { it.selectedConns = s.value; }; });
+    rootEl.querySelectorAll("[data-v]").forEach((b) => {
+      b.onclick = () => {
+        const idx = Number(b.dataset.i), vi = Number(b.dataset.v), it = list[idx], v = it?.variants?.[vi]; if (!v) return;
+        it.selectedVariantIdx = vi;
+        it.infoOk = true; it.infoErr = false;
+        it.infoMsg = [v.resolution || v.label, v.estimated_bytes ? `~${fmtBytes(v.estimated_bytes)}` : "", "ready"].filter(Boolean).join(" · ");
         renderUi();
       };
     });
 
-    shadow.getElementById("smartBtn").onclick = async () => {
-      smartFilterEnabled = !smartFilterEnabled;
-      await GM.setValue(SMART_KEY, smartFilterEnabled);
-      renderUi();
-    };
-    shadow.getElementById("shieldBtn").onclick = async () => {
-      shieldEnabled = !shieldEnabled;
-      await GM.setValue(SHIELD_KEY, shieldEnabled);
-      window.dispatchEvent(new CustomEvent("__ayush_shield_set", { detail: shieldEnabled }));
+    const queueDl = async (item, targetUrl, idx, mode, filename) => {
+      const conns = Number(rootEl.querySelector(`#conn_${idx}`)?.value || item.selectedConns) || 8;
+      const cleanName = cleanTitle(filename || bestTitle(item, targetUrl)).slice(0, 120) || "video";
+      const selV = item.variants && item.selectedVariantIdx != null ? item.variants[item.selectedVariantIdx] : null;
+      const msg = rootEl.querySelector(`#msg_${idx}`);
+      item.infoErr = false; item.infoOk = false; item.infoMsg = `Queueing "${cleanName}"...`;
+      if (msg) { msg.className = "msg"; msg.textContent = item.infoMsg; }
       try {
-        for (let i = 0; i < window.frames.length; i++) {
-          window.frames[i].postMessage({ action: MSG_SHIELD, enabled: shieldEnabled }, "*");
-        }
-      } catch (_) {}
-      if (shieldEnabled) sweepHijackOverlaysDom();
-      renderUi();
+        const payload = { url: targetUrl, filename: cleanName, mode, connections: conns, headers: reqHeaders(item) };
+        if (item.kind === "abyss") { payload.mode = "abyss"; payload.abyss = { slug: item.abyssSlug || extractAbyssSlug(targetUrl) || undefined, quality: selV?.quality || selV?.label || "best" }; }
+        await apiCall("/api/downloads", "POST", payload);
+        item.infoOk = true; item.infoMsg = `Queued "${cleanName}"!`;
+      } catch (e) { item.infoErr = true; item.infoMsg = e.message === "NOT_LOGGED_IN" ? "Login expired" : `Error: ${e.message}`; }
+      const m2 = rootEl.querySelector(`#msg_${idx}`);
+      if (m2) { m2.className = `msg ${item.infoErr ? "err" : "ok"}`; m2.textContent = item.infoMsg; }
     };
-    const hiddenBtn = shadow.getElementById("toggleHiddenBtn");
-    if (hiddenBtn) {
-      hiddenBtn.onclick = () => {
-        showFilteredItems = !showFilteredItems;
-        renderUi();
-      };
-    }
-
-    shadow.getElementById("rescanBtn").onclick = () => {
-      probedCandidateUrls.clear();
-      startBurstScan(15000);
-      try {
-        for (let i = 0; i < window.frames.length; i++) {
-          window.frames[i].postMessage({ action: MSG_TOUCH }, "*");
-        }
-      } catch (_) {}
-    };
-
-    shadow.querySelectorAll("[data-copy]").forEach((cbtn) => {
-      cbtn.onclick = async () => {
-        const idx = Number(cbtn.getAttribute("data-copy"));
-        const item = list[idx];
-        if (!item) return;
-        const target = (Array.isArray(item.variants) && item.selectedVariantIdx !== null && item.variants[item.selectedVariantIdx])
-          ? item.variants[item.selectedVariantIdx].url
-          : item.url;
-        try {
-          await navigator.clipboard.writeText(target);
-          cbtn.textContent = "Copied";
-          setTimeout(() => { cbtn.textContent = "Copy"; }, 1200);
-        } catch (_) {}
-      };
-    });
-
-    shadow.querySelectorAll("[data-dismiss]").forEach((dbtn) => {
-      dbtn.onclick = () => {
-        const idx = Number(dbtn.getAttribute("data-dismiss"));
-        const item = list[idx];
-        if (item) {
-          item.dismissed = true;
-          renderUi();
-        }
-      };
-    });
-
-    list.forEach((item, idx) => {
-      const sel = shadow.getElementById(`conn_${idx}`);
-      if (sel) {
-        sel.onchange = () => { item.selectedConns = sel.value; };
-      }
-    });
-
-    const queueDownload = async (item, targetUrl, idx, mode, labelHint = "", chosenFilename = "") => {
-      const msg = shadow.getElementById(`msg_${idx}`);
-      const conns = Number(shadow.getElementById(`conn_${idx}`)?.value || item.selectedConns) || 8;
-      const finalFilename = cleanTitleCandidate(chosenFilename || resolveBestStreamTitle(item, targetUrl)).slice(0, 120) || "video";
-      item.infoErr = false;
-      item.infoOk = false;
-      item.infoMsg = labelHint ? `Queueing "${finalFilename}" (${labelHint})...` : `Queueing "${finalFilename}"...`;
-      if (msg) {
-        msg.className = "msg";
-        msg.textContent = item.infoMsg;
-      }
-      try {
-        await apiCall("/api/downloads", "POST", {
-          url: targetUrl,
-          filename: finalFilename,
-          mode,
-          connections: conns,
-          headers: buildUpstreamHeaders(item),
-        });
-        item.infoOk = true;
-        item.infoMsg = labelHint ? `Queued "${finalFilename}" · ${labelHint}` : `Queued "${finalFilename}"!`;
-        if (msg) {
-          msg.className = "msg ok";
-          msg.textContent = item.infoMsg;
-        }
-      } catch (e) {
-        item.infoErr = true;
-        item.infoMsg = e.message === "NOT_LOGGED_IN" ? "Login expired — open Sign In" : `Error: ${e.message}`;
-        if (msg) {
-          msg.className = "msg err";
-          msg.textContent = item.infoMsg;
-        }
-      }
-    };
-
-    const openNameDialog = (item, idx, renameOnly = false) => {
+    const openDlg = (item, idx, renameOnly = false) => {
       if (!item) return;
-      const selVar = Array.isArray(item.variants) && item.selectedVariantIdx !== null
-        ? item.variants[item.selectedVariantIdx]
-        : null;
-      const targetUrl = selVar ? selVar.url : item.url;
-      const mode = selVar ? "parallel" : "auto";
-      const qSz = selVar?.estimated_bytes ? `~${formatBytesJs(selVar.estimated_bytes)}` : (item.fileSize ? formatBytesJs(item.fileSize) : "");
-      const qLabel = selVar ? (selVar.resolution || selVar.label || "") : item.kind.toUpperCase();
-      const conns = Number(shadow.getElementById(`conn_${idx}`)?.value || item.selectedConns) || 8;
-      const labelHint = selVar ? [qLabel, qSz].filter(Boolean).join(" · ") : "";
-      const candidates = collectStreamNameCandidates(item, targetUrl);
-      const draftName = resolveBestStreamTitle(item, targetUrl);
+      const selV = item.variants && item.selectedVariantIdx != null ? item.variants[item.selectedVariantIdx] : null;
+      const targetUrl = selV ? selV.url : item.url;
+      const conns = Number(rootEl.querySelector(`#conn_${idx}`)?.value || item.selectedConns) || 8;
       nameDialogState = {
-        itemUrl: item.url,
-        idx,
-        targetUrl,
-        mode,
-        conns,
-        labelHint,
-        renameOnly,
-        candidates,
-        draftName,
-        errMsg: "",
-        metaLine: [qLabel || "Stream", qSz, `${conns}x`].filter(Boolean).join(" · "),
+        itemUrl: item.url, idx, targetUrl, mode: item.kind === "abyss" ? "abyss" : (selV ? "parallel" : "auto"),
+        renameOnly, candidates: nameCandidates(item, targetUrl), draftName: bestTitle(item, targetUrl), errMsg: "",
+        metaLine: [selV?.resolution || item.kind.toUpperCase(), (selV?.estimated_bytes || item.fileSize) ? `~${fmtBytes(selV?.estimated_bytes || item.fileSize)}` : "", `${conns}x`].filter(Boolean).join(" · "),
       };
       renderUi();
     };
-
-    if (nameDialogState) {
-      const dlgBackdrop = shadow.getElementById("nameDlgBackdrop");
-      const dlgForm = shadow.getElementById("nameDlgForm");
-      const dlgInput = shadow.getElementById("nameDialogInput");
-      const dlgErr = shadow.getElementById("nameDlgErr");
-      const dismissDialog = () => {
-        nameDialogState = null;
-        uiDirtyDuringDialog = false;
+    rootEl.querySelectorAll("[data-ren]").forEach((b) => { b.onclick = () => openDlg(list[Number(b.dataset.ren)], Number(b.dataset.ren), true); });
+    rootEl.querySelectorAll("[data-dl]").forEach((b) => { b.onclick = () => openDlg(list[Number(b.dataset.dl)], Number(b.dataset.dl), false); });
+    rootEl.querySelectorAll("[data-aria2]").forEach((b) => {
+      b.onclick = async () => {
+        const idx = Number(b.dataset.aria2), it = list[idx]; if (!it) return;
+        b.disabled = true; it.infoMsg = "Sending to Aria2..."; it.infoErr = false; it.infoOk = false; renderUi();
+        try { const d = await apiCall("/api/aria2/add", "POST", { urls: [it.url], seed_time: 0, headers: /^magnet:/i.test(it.url) ? null : reqHeaders(it) }); it.infoOk = true; it.infoMsg = `Sent to Aria2 (${d.gid || "OK"})`; }
+        catch (e) { it.infoErr = true; it.infoMsg = `Error: ${e.message}`; }
+        finally { b.disabled = false; renderUi(); }
+      };
+    });
+    rootEl.querySelectorAll("[data-insp]").forEach((b) => {
+      b.onclick = async () => {
+        const idx = Number(b.dataset.insp), it = list[idx]; if (!it) return;
+        it.infoMsg = "Inspecting..."; it.infoErr = false; it.infoOk = false; renderUi();
+        await inspectItem(it);
+        const m = it.inspectMeta || {};
+        it.infoOk = m.health_status !== "broken"; it.infoErr = m.health_status === "broken";
+        it.infoMsg = [it.variants?.length ? `${it.variants.length} qualities` : "", m.segment_count ? `${m.segment_count} segs` : "", m.duration_secs ? fmtDur(m.duration_secs) : "", m.health_note || ""].filter(Boolean).join(" · ") || "Checked";
         renderUi();
       };
-      if (dlgBackdrop) {
-        dlgBackdrop.onclick = (e) => {
-          e.stopPropagation();
-          if (e.target === dlgBackdrop) dismissDialog();
-        };
-      }
-      if (dlgForm) {
-        for (const evtName of ["click", "mousedown", "pointerdown", "touchstart", "keydown", "keyup", "keypress"]) {
-          dlgForm.addEventListener(evtName, (e) => e.stopPropagation());
-        }
-        dlgForm.onsubmit = (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          const st = nameDialogState;
-          const val = cleanTitleCandidate(dlgInput ? dlgInput.value : st.draftName);
-          if (!val) {
-            st.errMsg = "Please enter a name for the file.";
-            if (dlgErr) dlgErr.textContent = st.errMsg;
-            dlgInput?.focus();
-            return;
-          }
-          const targetItem = detectedUrls.get(st.itemUrl);
-          if (targetItem) {
-            targetItem.customName = val.slice(0, 120);
-            targetItem.title = targetItem.customName;
-          }
-          nameDialogState = null;
-          uiDirtyDuringDialog = false;
-          renderUi();
-          if (!st.renameOnly && targetItem) {
-            const curList = orderedStreams();
-            const curIdx = curList.findIndex((x) => x.url === st.itemUrl);
-            queueDownload(targetItem, st.targetUrl, curIdx >= 0 ? curIdx : st.idx, st.mode, st.labelHint, val);
-          }
-        };
-      }
-      shadow.getElementById("nameDlgClose")?.addEventListener("click", dismissDialog);
-      shadow.getElementById("nameDlgCancel")?.addEventListener("click", dismissDialog);
-      shadow.querySelectorAll("[data-pick-name]").forEach((chip) => {
-        chip.onclick = (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          const ci = Number(chip.getAttribute("data-pick-name"));
-          const chosen = nameDialogState?.candidates?.[ci]?.name;
-          if (chosen && dlgInput) {
-            dlgInput.value = chosen;
-            nameDialogState.draftName = chosen;
-            nameDialogState.errMsg = "";
-            if (dlgErr) dlgErr.textContent = "";
-            dlgInput.focus();
-          }
-        };
+    });
+    if (nameDialogState) {
+      const bg = rootEl.querySelector("#dlgBg"), form = rootEl.querySelector("#dlgForm"), inp = rootEl.querySelector("#nameDlgIn"), err = rootEl.querySelector("#dlgErr");
+      const close = () => { nameDialogState = null; renderUi(); };
+      bg.onclick = (e) => { e.stopPropagation(); if (e.target === bg) close(); };
+      rootEl.querySelector("#dlgX").onclick = close;
+      rootEl.querySelector("#dlgCancel").onclick = close;
+      for (const ev of ["click", "mousedown", "pointerdown", "touchstart", "keydown", "keyup", "keypress"]) form.addEventListener(ev, (e) => e.stopPropagation());
+      rootEl.querySelectorAll("[data-pick]").forEach((c) => {
+        c.onclick = (e) => { e.preventDefault(); const n = nameDialogState.candidates[Number(c.dataset.pick)]?.name; if (n && inp) { inp.value = n; nameDialogState.draftName = n; inp.focus(); } };
       });
-      if (dlgInput) {
-        dlgInput.addEventListener("input", (e) => {
-          e.stopPropagation();
-          if (nameDialogState) {
-            nameDialogState.draftName = dlgInput.value;
-            nameDialogState.errMsg = "";
-          }
-          if (dlgErr) dlgErr.textContent = "";
-        });
-        dlgInput.addEventListener("keydown", (e) => {
-          e.stopPropagation();
-          if (e.key === "Escape") {
-            e.preventDefault();
-            dismissDialog();
-          }
-        });
-        requestAnimationFrame(() => {
-          dlgInput.focus();
-          dlgInput.select();
-        });
-      }
+      form.onsubmit = (e) => {
+        e.preventDefault(); e.stopPropagation();
+        const st = nameDialogState, val = cleanTitle(inp?.value || st.draftName);
+        if (!val) { st.errMsg = "Enter a file name."; if (err) err.textContent = st.errMsg; inp?.focus(); return; }
+        const it = detected.get(st.itemUrl);
+        if (it) { it.customName = val.slice(0, 120); it.title = it.customName; }
+        nameDialogState = null; renderUi();
+        if (!st.renameOnly && it) {
+          const curList = streamFilter === "all"
+            ? (smartFilterEnabled && !showFilteredItems ? orderedItems().filter((x) => !smartBucket(x).filtered) : orderedItems())
+            : (smartFilterEnabled && !showFilteredItems ? orderedItems().filter((x) => !smartBucket(x).filtered) : orderedItems()).filter((x) => x.kind === streamFilter);
+          queueDl(it, st.targetUrl, curList.indexOf(it) >= 0 ? curList.indexOf(it) : st.idx, st.mode, val);
+        }
+      };
+      inp?.addEventListener("input", () => { if (nameDialogState) nameDialogState.draftName = inp.value; if (err) err.textContent = ""; });
+      requestAnimationFrame(() => { inp?.focus(); inp?.select(); });
     }
-
-    shadow.querySelectorAll("[data-rename]").forEach((rbtn) => {
-      rbtn.onclick = () => {
-        const idx = Number(rbtn.getAttribute("data-rename"));
-        openNameDialog(list[idx], idx, true);
-      };
-    });
-
-    const bindVariantButtons = (item, idx) => {
-      const vbox = shadow.getElementById(`var_${idx}`);
-      const selBox = shadow.getElementById(`sel_${idx}`);
-      const dlBtn = shadow.getElementById(`dl_btn_${idx}`);
-      const msg = shadow.getElementById(`msg_${idx}`);
-      if (!vbox || !Array.isArray(item.variants)) return;
-
-      const selectVariant = (vi) => {
-        const v = item.variants[vi];
-        if (!v) return;
-        item.selectedVariantIdx = vi;
-        vbox.querySelectorAll("[data-v]").forEach((btn) => {
-          btn.classList.toggle("active", Number(btn.getAttribute("data-v")) === vi);
-        });
-        if (selBox) selBox.innerHTML = buildSelectedInfoHtml(item);
-        if (dlBtn) {
-          let labelTxt = "Download";
-          if (v.estimated_bytes) {
-            labelTxt = `Download (~${formatBytesJs(v.estimated_bytes)})`;
-          } else if (v.resolution || v.bandwidth) {
-            labelTxt = `Download (${v.resolution || `${Math.round(v.bandwidth / 1000)}k`})`;
-          }
-          dlBtn.innerHTML = `${dlSvg}<span>${escHtml(labelTxt)}</span>`;
-        }
-        const meta = item.inspectMeta || {};
-        const szTxt = v.estimated_bytes ? `~${formatBytesJs(v.estimated_bytes)}` : "";
-        const durTxt = meta.duration_secs ? formatDurJs(meta.duration_secs) : "";
-        item.infoOk = true;
-        item.infoErr = false;
-        item.infoMsg = [v.resolution || v.label, szTxt, durTxt, "ready — tap Download"].filter(Boolean).join(" · ");
-        if (msg) {
-          msg.className = "msg ok";
-          msg.textContent = item.infoMsg;
-        }
-      };
-
-      vbox.querySelectorAll("[data-v]").forEach((vb) => {
-        vb.onclick = () => selectVariant(Number(vb.getAttribute("data-v")));
-      });
-    };
-
-    list.forEach((item, idx) => {
-      if (Array.isArray(item.variants) && item.variants.length) bindVariantButtons(item, idx);
-    });
-
-    shadow.querySelectorAll("[data-dl]").forEach((btn) => {
-      btn.onclick = () => {
-        const idx = Number(btn.getAttribute("data-dl"));
-        openNameDialog(list[idx], idx, false);
-      };
-    });
-
-    shadow.querySelectorAll("[data-aria2-send]").forEach((btn) => {
-      btn.onclick = async () => {
-        const idx = Number(btn.getAttribute("data-aria2-send"));
-        const item = list[idx];
-        const msg = shadow.getElementById(`msg_${idx}`);
-        if (!item) return;
-        btn.disabled = true;
-        item.infoErr = false;
-        item.infoOk = false;
-        item.infoMsg = "Sending to Aria2...";
-        if (msg) { msg.className = "msg"; msg.textContent = item.infoMsg; }
-        try {
-          const data = await apiCall("/api/aria2/add", "POST", {
-            urls: [item.url],
-            seed_time: 0,
-            headers: /^magnet:/i.test(item.url) ? null : buildUpstreamHeaders(item),
-          });
-          item.infoOk = true;
-          item.infoMsg = `Sent to Aria2 (${data.gid || "OK"})`;
-          if (msg) { msg.className = "msg ok"; msg.textContent = item.infoMsg; }
-        } catch (e) {
-          item.infoErr = true;
-          item.infoMsg = e.message === "NOT_LOGGED_IN" ? "Login expired — open Sign In" : `Error: ${e.message}`;
-          if (msg) { msg.className = "msg err"; msg.textContent = item.infoMsg; }
-        } finally {
-          btn.disabled = false;
-        }
-      };
-    });
-
-    shadow.querySelectorAll("[data-inspect]").forEach((btn) => {
-      btn.onclick = async () => {
-        const idx = Number(btn.getAttribute("data-inspect"));
-        const item = list[idx];
-        const msg = shadow.getElementById(`msg_${idx}`);
-        item.infoErr = false;
-        item.infoOk = false;
-        item.infoMsg = item.kind === "mp4" ? "Probing content & file size..." : "Inspecting qualities & segment health...";
-        if (msg) {
-          msg.className = "msg";
-          msg.textContent = item.infoMsg;
-        }
-        await runSmartInspectOnItem(item);
-        const meta = item.inspectMeta || {};
-        if (item.variants && item.variants.length) {
-          item.infoOk = meta.health_status !== "broken";
-          item.infoErr = meta.health_status === "broken";
-          const summaryParts = [
-            `${item.variants.length} qualities`,
-            meta.segment_count ? `${meta.segment_count} segs` : "",
-            meta.duration_secs ? formatDurJs(meta.duration_secs) : "",
-            meta.health_note || "",
-          ].filter(Boolean);
-          item.infoMsg = summaryParts.join(" · ");
-        } else if (item.kind === "mp4") {
-          item.infoOk = meta.health_status !== "broken";
-          item.infoErr = meta.health_status === "broken";
-          item.infoMsg = [item.fileSize ? formatBytesJs(item.fileSize) : "", meta.content_format || "", meta.health_note || ""].filter(Boolean).join(" · ") || "Checked";
-        } else {
-          item.infoOk = meta.health_status !== "broken";
-          item.infoErr = meta.health_status === "broken";
-          item.infoMsg = [meta.segment_count ? `${meta.segment_count} segs` : "", meta.duration_secs ? formatDurJs(meta.duration_secs) : "", meta.estimated_bytes ? `~${formatBytesJs(meta.estimated_bytes)}` : "", meta.health_note || ""].filter(Boolean).join(" · ");
-        }
-        requestRenderUi();
-      };
-    });
   }
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", renderUi, { once: true });
-  } else {
-    renderUi();
-  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", renderUi, { once: true });
+  else renderUi();
 })();

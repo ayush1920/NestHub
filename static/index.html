@@ -327,16 +327,23 @@
       }
 
       .mobile-tabs-bar .view-tabs {
-        display: grid;
-        grid-auto-flow: column;
-        grid-auto-columns: minmax(0, 1fr);
+        display: flex;
+        align-items: center;
+        overflow-x: auto;
+        scrollbar-width: none;
         inline-size: 100%;
         block-size: 2.5rem;
         padding: 3px;
+        gap: 2px;
+      }
+
+      .mobile-tabs-bar .view-tabs::-webkit-scrollbar {
+        display: none;
       }
 
       .mobile-tabs-bar .tab-link {
-        padding-inline: 0.375rem;
+        flex: 1 0 auto;
+        padding-inline: 0.625rem;
         font-size: 0.78125rem;
       }
 
@@ -2355,6 +2362,186 @@
       }
 
 
+      .btn--ghost.is-active {
+        background-color: var(--bg-active);
+        border-color: var(--accent-border);
+        color: var(--text-primary);
+      }
+
+      /* =====================================================================
+         9C. EXTENSIONS CATALOG VIEW
+         ===================================================================== */
+      .ext-stack {
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-4);
+      }
+
+      .ext-list {
+        display: flex;
+        flex-direction: column;
+      }
+
+      .ext-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--space-3);
+        padding: var(--space-4);
+        border-block-start: 1px solid var(--border-subtle);
+        align-items: start;
+      }
+
+      .ext-row:first-child {
+        border-block-start: 0;
+      }
+
+      @media (min-width: 768px) {
+        .ext-row {
+          grid-template-columns: minmax(0, 1fr) auto;
+          align-items: center;
+          padding-inline: var(--space-5);
+        }
+      }
+
+      .ext-row-main {
+        display: flex;
+        align-items: flex-start;
+        gap: var(--space-3);
+        min-inline-size: 0;
+      }
+
+      .ext-icon-box {
+        inline-size: 2.25rem;
+        block-size: 2.25rem;
+        border-radius: var(--radius-control);
+        background-color: var(--bg-recessed);
+        border: 1px solid var(--border-subtle);
+        color: var(--accent-mint);
+        display: grid;
+        place-items: center;
+        flex-shrink: 0;
+      }
+
+      .ext-info {
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+        min-inline-size: 0;
+        flex: 1 1 auto;
+      }
+
+      .ext-title-line {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.375rem 0.5rem;
+      }
+
+      .ext-name {
+        font-size: 0.9375rem;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+        color: var(--text-primary);
+      }
+
+      .ext-desc {
+        font-size: 0.8125rem;
+        line-height: 1.45;
+        color: var(--text-secondary);
+        max-inline-size: 68ch;
+      }
+
+      .ext-meta-line {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        font-family: var(--font-mono);
+        font-size: 0.71875rem;
+        color: var(--text-muted);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .ext-actions {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+        flex-shrink: 0;
+      }
+
+      .ext-guide {
+        margin-block-start: var(--space-2);
+        max-inline-size: 68ch;
+      }
+
+      .ext-guide summary {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+        cursor: pointer;
+        font-size: 0.75rem;
+        font-weight: 500;
+        color: var(--accent-mint);
+        list-style: none;
+        user-select: none;
+      }
+
+      .ext-guide summary::-webkit-details-marker {
+        display: none;
+      }
+
+      .ext-guide-list {
+        margin-block-start: 0.5rem;
+        padding-inline-start: 1.15rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+        font-size: 0.78125rem;
+        color: var(--text-secondary);
+      }
+
+      .ext-guide-list code {
+        font-family: var(--font-mono);
+        font-size: 0.71875rem;
+        color: var(--text-primary);
+        background-color: var(--bg-recessed);
+        border: 1px solid var(--border-subtle);
+        border-radius: 4px;
+        padding: 0.0625rem 0.3rem;
+      }
+
+      .ext-empty {
+        padding: var(--space-5);
+        text-align: center;
+        font-size: 0.8125rem;
+        color: var(--text-muted);
+      }
+
+      .ext-cmd-row {
+        display: flex;
+        align-items: center;
+        gap: var(--space-2);
+        margin-block-start: var(--space-2);
+        max-inline-size: 40rem;
+      }
+
+      .ext-cmd {
+        flex: 1 1 auto;
+        min-inline-size: 0;
+        display: block;
+        padding: 0.4375rem 0.625rem;
+        border-radius: var(--radius-control);
+        background-color: var(--bg-recessed);
+        border: 1px solid var(--border-subtle);
+        font-family: var(--font-mono);
+        font-size: 0.71875rem;
+        color: var(--text-primary);
+        overflow-x: auto;
+        white-space: nowrap;
+        user-select: all;
+      }
+
       /* =====================================================================
          10. STATIC FOOTER (always cleanly below scroll containers)
          ===================================================================== */
@@ -2458,14 +2645,41 @@
       }
 
       .dialog-player {
-        inline-size: min(64rem, calc(100% - 1.5rem));
+        inline-size: min(64rem, calc(100% - 1.5rem - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+        max-block-size: calc(100dvh - 1.5rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+      }
+
+      .dialog-player[open] {
+        display: flex;
+        flex-direction: column;
+      }
+
+      .dialog-player > .dialog-head,
+      .dialog-player > .dialog-foot {
+        flex-shrink: 0;
+      }
+
+      .dialog-player > .dialog-body {
+        flex: 1 1 auto;
+        min-block-size: 0;
+        max-block-size: none;
+        overflow-y: auto;
+      }
+
+      .dialog-player > .dialog-foot {
+        flex-wrap: nowrap;
+      }
+
+      .dialog-player > .dialog-foot .tool-cluster {
+        flex-shrink: 0;
       }
 
       .player-stage {
         position: relative;
+        flex: 0 0 auto;
         inline-size: 100%;
         aspect-ratio: 16 / 9;
-        max-block-size: 68dvh;
+        max-block-size: min(68dvh, calc(100dvh - 10.5rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)));
         border-radius: var(--radius-card);
         background-color: var(--bg-void);
         border: 1px solid var(--border-subtle);
@@ -2480,6 +2694,38 @@
         border: 0;
         border-radius: 0;
         max-block-size: none;
+      }
+
+      @media (max-height: 560px) {
+        .dialog-player {
+          inline-size: min(64rem, calc(100% - 1rem - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+          max-block-size: calc(100dvh - 0.75rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+        }
+
+        .dialog-player > .dialog-head {
+          padding: 0.375rem var(--space-3);
+        }
+
+        .dialog-player > .dialog-body {
+          padding: 0.375rem var(--space-2);
+        }
+
+        .dialog-player > .dialog-foot {
+          padding: 0.375rem var(--space-3);
+        }
+
+        .dialog-player > .dialog-foot .btn {
+          block-size: 2rem;
+          min-block-size: 2rem;
+          padding-inline: var(--space-3);
+          font-size: 0.8125rem;
+        }
+
+        .dialog-player .player-stage {
+          aspect-ratio: auto;
+          block-size: max(9rem, calc(100dvh - 8rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)));
+          max-block-size: none;
+        }
       }
 
       /* Neutral carbon sprite scrub preview card inside Artplayer progress bar */
@@ -2953,11 +3199,11 @@
             </svg>
             <span>WireGuard</span>
           </button>
-          <a class="btn btn--ghost" href="/api/userscript" download="nesthub-hls.user.js">
+          <a class="btn btn--ghost" href="/extensions/" data-view-tab="extensions">
             <svg class="icon icon--sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>
+              <path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"/>
             </svg>
-            <span>Userscript</span>
+            <span>Extensions</span>
           </a>
           <button id="logout-btn" type="button" class="btn btn--secondary">Sign Out</button>
         </div>
@@ -3011,11 +3257,23 @@
       </svg>
       <span>WireGuard Tunnel</span>
     </button>
+    <a class="drawer-item" href="/extensions/" data-view-tab="extensions">
+      <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"/>
+      </svg>
+      <span>Extensions</span>
+    </a>
+    <a class="drawer-item" href="/api/extension/chrome.zip" download="nesthub-chrome-extension.zip">
+      <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>
+      </svg>
+      <span>Chrome Extension (.zip)</span>
+    </a>
     <a class="drawer-item" href="/api/userscript" download="nesthub-hls.user.js">
       <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
         <polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>
       </svg>
-      <span>iOS Userscript</span>
+      <span>Userscript (.user.js)</span>
     </a>
     <button id="logout-btn-mobile" type="button" class="drawer-item drawer-item--danger">
       <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -3111,7 +3369,7 @@
           <div class="panel-header">
             <div class="panel-title-group">
               <h1 id="workbench-heading" class="panel-title" tabindex="-1">Stream Ingest</h1>
-              <span class="badge">HLS / DIRECT / BT</span>
+              <span id="ingest-ext-badge" class="badge">HLS / DIRECT / BT</span>
             </div>
           </div>
 
@@ -3477,12 +3735,123 @@
       </section>
     </div>
 
+    <!-- ===================================================================
+         VIEW 4: EXTENSIONS (Browser Companions & Server Engines)
+         =================================================================== -->
+    <div id="view-extensions" class="view-pane" hidden>
+      <div class="ext-stack">
+        <section class="panel panel--flush" aria-labelledby="ext-browser-heading">
+          <div class="panel-header">
+            <div class="panel-title-group">
+              <h1 id="ext-browser-heading" class="panel-title">Browser Extensions</h1>
+              <span class="badge badge--ok">v0.5.0</span>
+            </div>
+            <span class="micro-label" id="ext-origin-label">Pre-configured for this server</span>
+          </div>
+          <div class="ext-list">
+            <article class="ext-row">
+              <div class="ext-row-main">
+                <div class="ext-icon-box" aria-hidden="true">
+                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="4"/><line x1="21.17" x2="12" y1="8" y2="8"/><line x1="3.95" x2="8.54" y1="6.06" y2="14"/><line x1="10.88" x2="15.46" y1="21.94" y2="14"/>
+                  </svg>
+                </div>
+                <div class="ext-info">
+                  <div class="ext-title-line">
+                    <h2 class="ext-name">Chrome Extension (MV3)</h2>
+                    <span class="badge badge--ok">Ready</span>
+                    <span class="badge">Chrome / Edge / Brave</span>
+                  </div>
+                  <p class="ext-desc">Toolbar popup with live stream badge, native MAIN-world fetch/XHR hooks (bypasses strict CSP), passive webRequest detection across iframes, Abyss quality picker, Smart Health Filter, popup shield, and one-click client triggers.</p>
+                  <div class="ext-meta-line">
+                    <span>server_config.json auto-patched</span>
+                    <span>&middot;</span>
+                    <span>Optional floating pill (off by default)</span>
+                  </div>
+                  <details class="ext-guide">
+                    <summary>How to install unpacked</summary>
+                    <ol class="ext-guide-list">
+                      <li>Click <strong>Download .zip</strong> and extract it to a permanent folder.</li>
+                      <li>Open <code>chrome://extensions</code> (or <code>edge://extensions</code> / <code>brave://extensions</code>).</li>
+                      <li>Toggle <strong>Developer mode</strong> on, click <strong>Load unpacked</strong>, and select the folder with <code>manifest.json</code>.</li>
+                      <li>Reload this NestHub tab once while signed in so your operator token syncs automatically.</li>
+                    </ol>
+                  </details>
+                </div>
+              </div>
+              <div class="ext-actions">
+                <a class="btn btn--primary" href="/api/extension/chrome.zip" download="nesthub-chrome-extension.zip">
+                  <svg class="icon icon--sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>
+                  </svg>
+                  <span>Download .zip</span>
+                </a>
+              </div>
+            </article>
+
+            <article class="ext-row">
+              <div class="ext-row-main">
+                <div class="ext-icon-box" aria-hidden="true">
+                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>
+                  </svg>
+                </div>
+                <div class="ext-info">
+                  <div class="ext-title-line">
+                    <h2 class="ext-name">Unified Userscript</h2>
+                    <span class="badge">iOS Safari / Firefox / Desktop</span>
+                  </div>
+                  <p class="ext-desc">Single-file grabber for Userscripts (iOS Safari), Tampermonkey, and Violentmonkey. Mounts a fixed top-right Shadow DOM pill on <code>documentElement</code> so dynamic players cannot hide it, with full HLS/MP4/Abyss/BitTorrent detection.</p>
+                  <div class="ext-meta-line">
+                    <span>nesthub-hls.user.js</span>
+                    <span>&middot;</span>
+                    <span>Dynamic origin &amp; @connect headers</span>
+                  </div>
+                  <details class="ext-guide">
+                    <summary>How to install userscript</summary>
+                    <ol class="ext-guide-list">
+                      <li>Install <strong>Userscripts</strong> (iOS Safari) or <strong>Tampermonkey</strong> / <strong>Violentmonkey</strong> (desktop).</li>
+                      <li>Click <strong>Download .user.js</strong> and import it into your manager.</li>
+                      <li>Visit NestHub while signed in once so the auth token bridges automatically.</li>
+                    </ol>
+                  </details>
+                </div>
+              </div>
+              <div class="ext-actions">
+                <a class="btn btn--secondary" href="/api/userscript" download="nesthub-hls.user.js">
+                  <svg class="icon icon--sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>
+                  </svg>
+                  <span>Download .user.js</span>
+                </a>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <section class="panel panel--flush" aria-labelledby="ext-server-heading">
+          <div class="panel-header">
+            <div class="panel-title-group">
+              <h2 id="ext-server-heading" class="panel-title">Server Extensions</h2>
+              <span id="ext-server-count" class="badge">0 active</span>
+            </div>
+            <span class="micro-label">Loaded from /api/extensions</span>
+          </div>
+          <div id="ext-server-list" class="ext-list">
+            <div class="ext-empty">Loading registered server extensions...</div>
+          </div>
+        </section>
+      </div>
+    </div>
+
   </main>
 
   <footer class="site-footer">
     <div class="footer-inner">
       <span class="mono">NestHub Media Workbench</span>
       <div class="footer-links">
+        <a class="footer-link" href="/extensions/" data-view-tab="extensions">Extensions</a>
+        <a class="footer-link" href="/api/extension/chrome.zip" download="nesthub-chrome-extension.zip">Chrome Ext</a>
         <a class="footer-link" href="/api/userscript" download="nesthub-hls.user.js">Userscript</a>
         <a class="footer-link" href="/files/" data-view-tab="files">Files</a>
         <a class="footer-link" href="/ariang/" data-view-tab="ariang">AriaNG</a>
@@ -3865,7 +4234,10 @@
         xRemove: () => makeIcon([['line', { x1: 18, x2: 6, y1: 6, y2: 18 }], ['line', { x1: 6, x2: 18, y1: 6, y2: 18 }]]),
         warn: () => makeIcon([['path', { d: 'M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z' }], ['line', { x1: 12, x2: 12, y1: 9, y2: 13 }], ['line', { x1: 12, x2: 12.01, y1: 17, y2: 17 }]], 'icon icon--sm'),
         alert: () => makeIcon([['circle', { cx: 12, cy: 12, r: 9 }], ['line', { x1: 12, x2: 12, y1: 8, y2: 12 }], ['line', { x1: 12, x2: 12.01, y1: 16, y2: 16 }]], 'icon icon--sm'),
-        info: () => makeIcon([['circle', { cx: 12, cy: 12, r: 9 }], ['line', { x1: 12, x2: 12, y1: 16, y2: 12 }], ['line', { x1: 12, x2: 12.01, y1: 8, y2: 8 }]], 'icon icon--sm')
+        info: () => makeIcon([['circle', { cx: 12, cy: 12, r: 9 }], ['line', { x1: 12, x2: 12, y1: 16, y2: 12 }], ['line', { x1: 12, x2: 12.01, y1: 8, y2: 8 }]], 'icon icon--sm'),
+        abyss: () => makeIcon([['polygon', { points: '5 3 19 12 5 21 5 3' }]]),
+        bolt: () => makeIcon([['polygon', { points: '13 2 3 14 12 14 11 22 21 10 12 10 13 2' }]]),
+        puzzle: () => makeIcon(['M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z'])
       };
 
       const supportsPopover = Object.hasOwn(HTMLElement.prototype, 'popover');
@@ -7314,6 +7686,12 @@
       const viewWorkbench = document.getElementById('view-workbench');
       const viewFiles = document.getElementById('view-files');
       const viewAriang = document.getElementById('view-ariang');
+      const viewExtensions = document.getElementById('view-extensions');
+      const extOriginLabel = document.getElementById('ext-origin-label');
+      const extServerCount = document.getElementById('ext-server-count');
+      const extServerList = document.getElementById('ext-server-list');
+      const ingestExtBadge = document.getElementById('ingest-ext-badge');
+      if (extOriginLabel) extOriginLabel.textContent = `Pre-configured for ${window.location.host}`;
       const workspaceMain = document.querySelector('.workspace-main');
       const desktopTabs = document.querySelector('.header-tabs-desktop .view-tabs');
       const mobileTabs = document.querySelector('.mobile-tabs-bar .view-tabs');
@@ -7322,8 +7700,13 @@
       const navTriggers = () => Array.from(document.querySelectorAll('[data-view-tab]'));
 
       const bindNavTrigger = (node) => {
+        if (node.dataset.navBound) return;
+        node.dataset.navBound = '1';
         node.addEventListener('click', (e) => {
           e.preventDefault();
+          if (supportsPopover && mobileDrawer?.matches(':popover-open')) {
+            try { mobileDrawer.hidePopover(); } catch (_) {}
+          }
           switchView(node.dataset.viewTab || 'workbench', true);
         });
       };
@@ -7332,22 +7715,24 @@
         const p = window.location.pathname || '/';
         if (p.startsWith('/files')) return 'files';
         if (p.startsWith('/ariang')) return 'ariang';
+        if (p.startsWith('/extensions')) return 'extensions';
         for (const ext of extMetaMap.values()) {
           const base = String(ext.path || '').replace(/\/+$/, '');
           if (base && p.startsWith(base)) return ext.id;
         }
         const q = new URLSearchParams(window.location.search).get('tab');
-        if (q === 'files' || q === 'ariang' || (q && extMetaMap.has(q))) return q;
+        if (q === 'files' || q === 'ariang' || q === 'extensions' || (q && extMetaMap.has(q))) return q;
         return 'workbench';
       };
 
       const switchView = (nextView, pushHistory = true) => {
         openCustomSelect?.close(false);
         const validExt = nextView && extViews.has(nextView);
-        activeView = (nextView === 'files' || nextView === 'ariang' || validExt) ? nextView : 'workbench';
+        activeView = (nextView === 'files' || nextView === 'ariang' || nextView === 'extensions' || validExt) ? nextView : 'workbench';
         viewWorkbench.hidden = activeView !== 'workbench';
         viewFiles.hidden = activeView !== 'files';
         viewAriang.hidden = activeView !== 'ariang';
+        if (viewExtensions) viewExtensions.hidden = activeView !== 'extensions';
         for (const [id, pane] of extViews.entries()) {
           pane.hidden = activeView !== id;
         }
@@ -7360,7 +7745,7 @@
           const extMeta = extMetaMap.get(activeView);
           const targetPath = activeView === 'files'
             ? '/files/'
-            : (activeView === 'ariang' ? '/ariang/' : (extMeta ? extMeta.path : '/'));
+            : (activeView === 'ariang' ? '/ariang/' : (activeView === 'extensions' ? '/extensions/' : (extMeta ? extMeta.path : '/')));
           if (window.location.pathname !== targetPath) history.pushState({ view: activeView }, '', targetPath);
         }
         clearInterval(aria2PollTimer);
@@ -7413,10 +7798,71 @@
       };
       window.NestHubHost = hostApi;
 
+      const extIconFor = (id) => {
+        if (id === 'abyss') return ICONS.abyss();
+        if (id === 'k2s') return ICONS.bolt();
+        return ICONS.puzzle();
+      };
+
+      const renderExtensionsCatalog = () => {
+        const items = Array.from(extMetaMap.values());
+        if (extServerCount) extServerCount.textContent = `${items.length} active`;
+        if (ingestExtBadge) {
+          const labels = ['HLS', 'DIRECT', 'BT', ...items.map((e) => String(e.label || e.id).toUpperCase())];
+          ingestExtBadge.textContent = labels.join(' / ');
+        }
+        if (!extServerList) return;
+        extServerList.textContent = '';
+        if (!items.length) {
+          extServerList.append(el('div', { className: 'ext-empty', textContent: 'No server engine extensions are currently loaded.' }));
+          return;
+        }
+        const defaultDesc = {
+          k2s: 'Keep2Share / TezFiles multi-proxy resolver and accelerated chunk downloader.',
+          abyss: 'Native Rust AES-256-CTR Abyss/Hydrax extractor and parallel /sora/ downloader (480p / 720p / 1080p).'
+        };
+        for (const ext of items) {
+          const infoChildren = [
+            el('div', { className: 'ext-title-line' }, [
+              el('h3', { className: 'ext-name', textContent: ext.label }),
+              el('span', { className: 'badge badge--ok', textContent: 'Active' }),
+              el('span', { className: 'badge', textContent: `${ext.max_connections || 32}x max` })
+            ]),
+            el('p', {
+              className: 'ext-desc',
+              textContent: ext.description || defaultDesc[ext.id] || `Registered NestHub download extension (${ext.id}).`
+            }),
+            el('div', { className: 'ext-meta-line' }, [
+              el('span', { textContent: `id: ${ext.id}` }),
+              el('span', { textContent: '·' }),
+              el('span', { textContent: `route: ${ext.path}` })
+            ])
+          ];
+          if (ext.id === 'abyss') {
+            const cmd = 'yt-dlp -f "480p" "https://abyssplayer.com/?v=VIDEO_SLUG"';
+            const copyBtn = el('button', { type: 'button', className: 'btn btn--ghost btn--icon btn--sm', title: 'Copy yt-dlp command', 'aria-label': 'Copy yt-dlp command' }, [ICONS.copy()]);
+            copyBtn.addEventListener('click', () => copyWithFeedback(cmd, copyBtn, 'yt-dlp command copied'));
+            infoChildren.push(el('div', { className: 'ext-cmd-row' }, [
+              el('code', { className: 'ext-cmd', textContent: cmd }),
+              copyBtn
+            ]));
+          }
+          const openBtn = el('a', { href: ext.path, className: 'btn btn--secondary', dataset: { viewTab: ext.id }, textContent: 'Open Workspace' });
+          bindNavTrigger(openBtn);
+          extServerList.append(el('article', { className: 'ext-row' }, [
+            el('div', { className: 'ext-row-main' }, [
+              el('div', { className: 'ext-icon-box', 'aria-hidden': 'true' }, [extIconFor(ext.id)]),
+              el('div', { className: 'ext-info' }, infoChildren)
+            ]),
+            el('div', { className: 'ext-actions' }, [openBtn])
+          ]));
+        }
+      };
+
       const mountExtensionNav = (ext) => {
         if (desktopTabs) {
           const link = el('a', { href: ext.path, className: 'tab-link', role: 'tab', 'aria-selected': 'false', dataset: { viewTab: ext.id } }, [
-            ICONS.link(),
+            extIconFor(ext.id),
             el('span', { textContent: ext.label })
           ]);
           bindNavTrigger(link);
@@ -7479,9 +7925,11 @@
               });
             }
           }
+          renderExtensionsCatalog();
           renderQueue();
         } catch (err) {
           console.error('Failed to load extensions:', err);
+          renderExtensionsCatalog();
         }
       };
 

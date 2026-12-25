@@ -78,6 +78,7 @@ pub struct ExtConnPreset {
 pub struct ExtUiManifest {
     pub id: String,
     pub label: String,
+    pub description: String,
     pub path: String,
     pub max_connections: usize,
     pub conn_presets: Vec<ExtConnPreset>,
@@ -102,6 +103,11 @@ pub trait DownloadExtension: Send + Sync {
 
     /// Display label rendered in navigation tabs and engine badges.
     fn label(&self) -> &'static str;
+
+    /// Concise description shown in the Extensions catalog view.
+    fn description(&self) -> &'static str {
+        ""
+    }
 
     /// Trailing-slash dashboard route path, e.g. `"/my-ext/"`.
     fn route_path(&self) -> &'static str;
@@ -193,6 +199,7 @@ pub trait DownloadExtension: Send + Sync {
         ExtUiManifest {
             id: self.id().to_string(),
             label: self.label().to_string(),
+            description: self.description().to_string(),
             path: self.route_path().to_string(),
             max_connections: self.max_connections(),
             conn_presets: self.conn_presets(),

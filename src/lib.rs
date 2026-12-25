@@ -76,6 +76,24 @@ const LOGIN_HTML: &str = include_str!("../static/login.html");
 const INDEX_HTML: &str = include_str!("../static/index.html");
 const DEFAULT_USERSCRIPT_JS: &str = include_str!("../userscript/nesthub-hls.user.js");
 
+const CHROME_EXT_FILES: &[(&str, &[u8])] = &[
+    ("nesthub-chrome/manifest.json", include_bytes!("../chrome-extension/manifest.json")),
+    ("nesthub-chrome/shared.js", include_bytes!("../chrome-extension/shared.js")),
+    ("nesthub-chrome/page_hook.js", include_bytes!("../chrome-extension/page_hook.js")),
+    ("nesthub-chrome/content.js", include_bytes!("../chrome-extension/content.js")),
+    ("nesthub-chrome/background.js", include_bytes!("../chrome-extension/background.js")),
+    ("nesthub-chrome/popup.html", include_bytes!("../chrome-extension/popup.html")),
+    ("nesthub-chrome/popup.css", include_bytes!("../chrome-extension/popup.css")),
+    ("nesthub-chrome/popup.js", include_bytes!("../chrome-extension/popup.js")),
+    ("nesthub-chrome/options.html", include_bytes!("../chrome-extension/options.html")),
+    ("nesthub-chrome/options.js", include_bytes!("../chrome-extension/options.js")),
+    ("nesthub-chrome/README.md", include_bytes!("../chrome-extension/README.md")),
+    ("nesthub-chrome/icons/icon16.png", include_bytes!("../chrome-extension/icons/icon16.png")),
+    ("nesthub-chrome/icons/icon32.png", include_bytes!("../chrome-extension/icons/icon32.png")),
+    ("nesthub-chrome/icons/icon48.png", include_bytes!("../chrome-extension/icons/icon48.png")),
+    ("nesthub-chrome/icons/icon128.png", include_bytes!("../chrome-extension/icons/icon128.png")),
+];
+
 static NEXT_JOB_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Serialize)]
@@ -463,6 +481,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/files/{*rest}", get(serve_dashboard))
         .route("/ariang", get(|| async { Redirect::permanent("/ariang/") }))
         .route("/ariang/", get(serve_dashboard))
+        .route("/extensions", get(|| async { Redirect::permanent("/extensions/") }))
+        .route("/extensions/", get(serve_dashboard))
         .route("/downloader", get(|| async { Redirect::permanent("/downloader/") }))
         .route("/downloader/", get(serve_downloader))
         .route("/login", get(serve_login))
@@ -519,6 +539,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/thumbs/{*path}", get(api_thumbs_status))
         .route("/api/thumb-asset/{key}/{asset}", get(api_serve_thumb_asset))
         .route("/api/userscript", get(api_serve_userscript))
+        .route("/api/extension/chrome.zip", get(api_serve_chrome_extension))
+        .route("/api/extension/chrome", get(api_serve_chrome_extension))
         .route("/api/vpn/status", get(api_vpn_status))
         .route("/api/vpn/config", get(api_vpn_config))
         .route("/api/vpn/qr", get(api_vpn_qr))
@@ -806,6 +828,136 @@ async fn api_serve_userscript(_user: AuthUser, headers: HeaderMap) -> Response {
             "attachment; filename=\"nesthub-hls.user.js\"",
         )
         .body(axum::body::Body::from(js))
+        .unwrap()
+}
+
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xEDB8_8320;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    !crc
+}
+
+fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in entries {
+        let name_bytes = name.as_bytes();
+        let crc = crc32_ieee(data);
+        let len = data.len() as u32;
+        let offset = out.len() as u32;
+
+        // Local file header (method 0 = stored, UTF-8 flag bit 11 = 0x0800)
+        out.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0x0800u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+
+        // Central directory header
+        central.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0x0800u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&len.to_le_bytes());
+        central.extend_from_slice(&len.to_le_bytes());
+        central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+    }
+    let cd_offset = out.len() as u32;
+    let cd_size = central.len() as u32;
+    out.extend_from_slice(&central);
+
+    // End of central directory record
+    out.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+fn origin_from_headers(headers: &HeaderMap) -> String {
+    if let Some(host_raw) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
+        let host_clean: String = host_raw
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'))
+            .collect();
+        if !host_clean.is_empty() {
+            let proto = headers
+                .get("x-forwarded-proto")
+                .and_then(|v| v.to_str().ok())
+                .filter(|p| p.eq_ignore_ascii_case("https") || p.eq_ignore_ascii_case("http"))
+                .map(|p| p.to_ascii_lowercase())
+                .unwrap_or_else(|| "http".to_string());
+            return format!("{proto}://{host_clean}");
+        }
+    }
+    "http://127.0.0.1:8090".to_string()
+}
+
+async fn api_serve_chrome_extension(_user: AuthUser, headers: HeaderMap) -> Response {
+    let dynamic_origin = origin_from_headers(&headers);
+    let cfg_bytes = serde_json::to_vec_pretty(&json!({ "default_origin": dynamic_origin }))
+        .unwrap_or_else(|_| br#"{"default_origin":"http://127.0.0.1:8090"}"#.to_vec());
+
+    let mut owned_overrides: Vec<(String, Vec<u8>)> = Vec::new();
+    for (zip_name, embedded) in CHROME_EXT_FILES {
+        let rel = zip_name.strip_prefix("nesthub-chrome/").unwrap_or(zip_name);
+        let disk_path = Path::new("chrome-extension").join(rel);
+        let bytes = match tokio::fs::read(&disk_path).await {
+            Ok(b) => b,
+            Err(_) => embedded.to_vec(),
+        };
+        owned_overrides.push(((*zip_name).to_string(), bytes));
+    }
+    owned_overrides.push(("nesthub-chrome/server_config.json".to_string(), cfg_bytes));
+
+    let entry_refs: Vec<(&str, &[u8])> = owned_overrides
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    let zip_bytes = build_stored_zip(&entry_refs);
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/zip")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(
+            header::CONTENT_DISPOSITION,
+            "attachment; filename=\"nesthub-chrome-extension.zip\"",
+        )
+        .body(axum::body::Body::from(zip_bytes))
         .unwrap()
 }
 
@@ -3194,6 +3346,20 @@ mod tests {
         assert!(header.starts_with("attachment; filename=\""));
         assert!(header.contains(".mp4\""));
         assert!(header.contains("filename*=UTF-8''SPSG-06%20NET%20%28HD%29%20%E6%97%A5%E6%9C%AC%E8%AA%9E.mp4"));
+    }
+
+    #[test]
+    fn stored_zip_builder_writes_valid_headers_and_crc() {
+        let z = build_stored_zip(&[
+            ("demo/a.txt", b"hello"),
+            ("demo/sub/b.bin", &[1, 2, 3, 4]),
+        ]);
+        assert!(z.starts_with(b"PK\x03\x04"));
+        assert!(z.windows(4).any(|w| w == b"PK\x01\x02"));
+        let eocd = z.windows(4).rposition(|w| w == b"PK\x05\x06").expect("eocd");
+        let total = u16::from_le_bytes([z[eocd + 10], z[eocd + 11]]);
+        assert_eq!(total, 2);
+        assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
     }
 
 }
