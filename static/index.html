@@ -2148,219 +2148,6 @@
         }
       }
 
-      /* =====================================================================
-         9. ARIA2 / ARIANG PANEL & TORRENT INTEGRATION
-         ===================================================================== */
-      .aria2-composer {
-        display: flex;
-        flex-direction: column;
-        gap: var(--space-3);
-      }
-
-      .aria2-composer.is-dragover {
-        outline: 2px dashed var(--accent-bright);
-        outline-offset: 4px;
-        border-radius: var(--radius-card);
-        background-color: rgba(16, 163, 127, 0.04);
-      }
-
-      .aria2-uri-row {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr);
-        gap: var(--space-2);
-      }
-
-      @media (min-width: 720px) {
-        .aria2-uri-row {
-          grid-template-columns: minmax(0, 1fr) auto;
-          align-items: stretch;
-        }
-      }
-
-      .aria2-dropzone {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--space-2);
-        padding: var(--space-2) var(--space-3);
-        border-radius: var(--radius-control);
-        border: 1px dashed var(--border-strong);
-        background-color: var(--bg-recessed);
-        font-size: 0.75rem;
-        color: var(--text-secondary);
-      }
-
-      .aria2-dropzone.is-dragover {
-        border-color: var(--accent-bright);
-        background-color: var(--accent-tint);
-        color: var(--text-primary);
-      }
-
-      .aria2-opts-grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
-        gap: var(--space-3);
-      }
-
-      .aria2-check-row {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: var(--space-2) var(--space-4);
-      }
-
-      .aria2-check {
-        display: inline-flex;
-        align-items: center;
-        gap: 0.4375rem;
-        font-size: 0.75rem;
-        color: var(--text-secondary);
-        cursor: pointer;
-        user-select: none;
-      }
-
-      .aria2-check input[type="checkbox"] {
-        accent-color: var(--accent);
-        inline-size: 0.9375rem;
-        block-size: 0.9375rem;
-        margin: 0;
-        cursor: pointer;
-      }
-
-      .aria2-check:hover {
-        color: var(--text-primary);
-      }
-
-      .aria2-subbar {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--space-2);
-        padding-block-start: var(--space-3);
-        border-block-start: 1px solid var(--border-subtle);
-      }
-
-      .aria2-hash-btn {
-        background: var(--bg-surface);
-        border: 1px solid var(--border-subtle);
-        border-radius: var(--radius-control);
-        color: var(--text-muted);
-        font-family: var(--font-mono);
-        font-size: 0.6875rem;
-        padding: 0 0.4375rem;
-        block-size: 1.375rem;
-        display: inline-flex;
-        align-items: center;
-        gap: 0.25rem;
-        cursor: pointer;
-      }
-
-      .aria2-hash-btn:hover {
-        color: var(--text-primary);
-        border-color: var(--border-strong);
-      }
-
-      .aria2-files-list {
-        display: flex;
-        flex-direction: column;
-        gap: 0.375rem;
-      }
-
-      .aria2-file-row {
-        display: grid;
-        grid-template-columns: auto minmax(0, 1fr) auto;
-        align-items: center;
-        gap: var(--space-2) var(--space-3);
-        padding: var(--space-2) var(--space-3);
-        border-radius: var(--radius-control);
-        background-color: var(--bg-recessed);
-        border: 1px solid var(--border-subtle);
-        min-inline-size: 0;
-      }
-
-      .aria2-file-main {
-        display: flex;
-        flex-direction: column;
-        gap: 3px;
-        min-inline-size: 0;
-      }
-
-      .aria2-file-name {
-        font-family: var(--font-mono);
-        font-size: 0.75rem;
-        color: var(--text-primary);
-        overflow-wrap: anywhere;
-      }
-
-      .aria2-file-meta {
-        font-family: var(--font-mono);
-        font-size: 0.6875rem;
-        color: var(--text-muted);
-        font-variant-numeric: tabular-nums;
-      }
-
-      .aria2-peers-list {
-        display: flex;
-        flex-direction: column;
-        gap: 0.375rem;
-      }
-
-      .aria2-peer-row {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--space-2);
-        padding: var(--space-2) var(--space-3);
-        border-radius: var(--radius-control);
-        background-color: var(--bg-recessed);
-        border: 1px solid var(--border-subtle);
-        font-family: var(--font-mono);
-        font-size: 0.75rem;
-        font-variant-numeric: tabular-nums;
-      }
-
-      .job-error-hint {
-        display: block;
-        font-weight: 600;
-        margin-block-end: 2px;
-      }
-
-      .job-error-raw {
-        display: block;
-        opacity: 0.86;
-        font-size: 0.6875rem;
-      }
-
-      .ariang-frame-wrap {
-        border: 1px solid var(--border-subtle);
-        border-radius: var(--radius-card);
-        overflow: hidden;
-        background-color: var(--bg-recessed);
-      }
-
-      .ariang-frame {
-        display: block;
-        inline-size: 100%;
-        block-size: min(72dvh, 48rem);
-        min-block-size: 26rem;
-        border: 0;
-        background-color: #121212;
-      }
-
-      .aria2-native-wrap {
-        display: flex;
-        flex-direction: column;
-        gap: var(--space-4);
-      }
-
-      .aria2-native-wrap[hidden],
-      .ariang-frame-wrap[hidden] {
-        display: none;
-      }
-
 
       .btn--ghost.is-active {
         background-color: var(--bg-active);
@@ -3172,12 +2959,6 @@
             </svg>
             <span>Files</span>
           </a>
-          <a href="/ariang/" class="tab-link" data-view-tab="ariang" role="tab" aria-selected="false">
-            <svg class="icon icon--sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="9"/><path d="M12 8v8"/><path d="m8 12 4 4 4-4"/>
-            </svg>
-            <span>AriaNG</span>
-          </a>
         </div>
       </nav>
 
@@ -3289,7 +3070,6 @@
       <div class="view-tabs" role="tablist" aria-label="Application sections">
         <a href="/" class="tab-link is-active" data-view-tab="workbench" role="tab" aria-selected="true">Workbench</a>
         <a href="/files/" class="tab-link" data-view-tab="files" role="tab" aria-selected="false">Files</a>
-        <a href="/ariang/" class="tab-link" data-view-tab="ariang" role="tab" aria-selected="false">AriaNG</a>
       </div>
     </nav>
 
@@ -3611,131 +3391,6 @@
     </div>
 
     <!-- ===================================================================
-         VIEW 3: ARIA2 / ARIANG
-         =================================================================== -->
-    <div id="view-ariang" class="view-pane" hidden>
-      <section class="panel" aria-labelledby="ariang-heading">
-        <div class="panel-header">
-          <div class="panel-title-group">
-            <h1 id="ariang-heading" class="panel-title">Aria2 Manager</h1>
-            <span id="aria2-daemon-pill" class="status-pill" data-status="waiting">Checking</span>
-            <span id="aria2-global-speed" class="micro-label">0 B/s</span>
-          </div>
-          <div class="tool-cluster">
-            <button id="aria2-settings-btn" type="button" class="btn btn--ghost btn--sm">Settings</button>
-            <div class="segmented" role="group" aria-label="AriaNg mode">
-              <button type="button" class="seg-btn" id="aria2-mode-native" aria-pressed="true">Built-in</button>
-              <button type="button" class="seg-btn" id="aria2-mode-classic" aria-pressed="false">Classic</button>
-            </div>
-            <a class="btn btn--ghost" href="/downloader/" target="_blank" rel="noopener">
-              <span>Full UI</span>
-              <svg class="icon icon--sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>
-              </svg>
-            </a>
-          </div>
-        </div>
-
-        <div id="ariang-native-pane" class="aria2-native-wrap">
-          <form id="aria2-add-form" class="aria2-composer" novalidate>
-            <div class="field">
-              <div class="field-top">
-                <label for="aria2-uri-input" class="field-label">HTTP / HTTPS / Magnet / .torrent URIs (one per line)</label>
-                <span id="aria2-opts-summary" class="micro-label">DHT · stop after download</span>
-              </div>
-              <div class="aria2-uri-row">
-                <textarea id="aria2-uri-input" class="input input--mono" rows="2" placeholder="https://example.com/file.mp4&#10;magnet:?xt=urn:btih:..."></textarea>
-                <button id="aria2-add-btn" type="submit" class="btn btn--primary">Add Task</button>
-              </div>
-            </div>
-
-            <div id="aria2-dropzone" class="aria2-dropzone">
-              <span>Drop <strong>.torrent</strong> or <strong>.metalink</strong> file here, or upload from disk.</span>
-              <div class="tool-cluster">
-                <span id="aria2-torrent-status" class="micro-label" hidden></span>
-                <button id="aria2-torrent-btn" type="button" class="btn btn--secondary btn--sm">Upload .torrent</button>
-                <input id="aria2-torrent-input" type="file" accept=".torrent,.metalink,.meta4,application/x-bittorrent" multiple hidden>
-              </div>
-            </div>
-
-            <details class="disclosure">
-              <summary class="disclosure-summary">
-                <span>Options &amp; Torrent Settings</span>
-                <svg class="icon icon--sm disclosure-chevron" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <polyline points="6 9 12 15 18 9"/>
-                </svg>
-              </summary>
-              <div class="disclosure-body">
-                <div class="aria2-opts-grid">
-                  <div class="field">
-                    <label for="aria2-dir-input" class="field-label">Subfolder (auto-created)</label>
-                    <input id="aria2-dir-input" type="text" class="input input--mono input--sm" placeholder="Torrents/Linux">
-                  </div>
-                  <div class="field">
-                    <label for="aria2-out-name" class="field-label">Filename (single HTTP)</label>
-                    <input id="aria2-out-name" type="text" class="input input--mono input--sm" placeholder="auto">
-                  </div>
-                  <div class="field">
-                    <span id="aria2-conns-label" class="field-label">Connections</span>
-                    <div id="aria2-conn-mount"></div>
-                  </div>
-                  <div class="field">
-                    <label for="aria2-seed-time" class="field-label">Seed Time (min, 0=stop)</label>
-                    <input id="aria2-seed-time" type="number" min="0" step="1" class="input input--mono input--sm" value="0">
-                  </div>
-                  <div class="field">
-                    <label for="aria2-dl-limit" class="field-label">Max DL Speed</label>
-                    <input id="aria2-dl-limit" type="text" class="input input--mono input--sm" placeholder="0 (e.g. 5M)">
-                  </div>
-                  <div class="field">
-                    <label for="aria2-ul-limit" class="field-label">Max UL Speed</label>
-                    <input id="aria2-ul-limit" type="text" class="input input--mono input--sm" placeholder="0 (e.g. 1M)">
-                  </div>
-                </div>
-                <div class="field">
-                  <label for="aria2-headers-input" class="field-label">HTTP Headers (JSON, optional)</label>
-                  <input id="aria2-headers-input" type="text" class="input input--mono input--sm" placeholder='{"Referer": "https://example.com/"}'>
-                </div>
-                <div class="aria2-check-row">
-                  <label class="aria2-check"><input id="aria2-opt-sequential" type="checkbox"><span>Prioritize head/tail pieces</span></label>
-                  <label class="aria2-check"><input id="aria2-opt-pause" type="checkbox"><span>Pause on add</span></label>
-                  <label class="aria2-check"><input id="aria2-opt-pause-meta" type="checkbox"><span>Pause after metadata (select files first)</span></label>
-                  <label class="aria2-check"><input id="aria2-opt-mirrors" type="checkbox"><span>Treat lines as mirrors of one file</span></label>
-                </div>
-                <p id="aria2-conn-note" class="field-hint" hidden>Aria2 caps single-host connections at 16; 32x distributes across multiple mirrors.</p>
-              </div>
-            </details>
-          </form>
-
-          <div class="aria2-subbar">
-            <div class="segmented" role="group" aria-label="Filter Aria2 tasks">
-              <button type="button" class="seg-btn aria2-filter-btn" data-a2-filter="all" aria-pressed="true">All</button>
-              <button type="button" class="seg-btn aria2-filter-btn" data-a2-filter="active" aria-pressed="false">Active</button>
-              <button type="button" class="seg-btn aria2-filter-btn" data-a2-filter="torrents" aria-pressed="false">Torrents</button>
-              <button type="button" class="seg-btn aria2-filter-btn" data-a2-filter="stopped" aria-pressed="false">Stopped</button>
-            </div>
-            <div class="tool-cluster">
-              <button id="aria2-pause-all" type="button" class="btn btn--ghost btn--sm">Pause All</button>
-              <button id="aria2-resume-all" type="button" class="btn btn--ghost btn--sm">Resume All</button>
-              <button id="aria2-purge-btn" type="button" class="btn btn--ghost btn--sm">Purge</button>
-              <button id="aria2-refresh-btn" type="button" class="btn btn--ghost btn--icon btn--sm" title="Refresh tasks" aria-label="Refresh tasks">
-                <svg class="icon icon--sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>
-                </svg>
-              </button>
-            </div>
-          </div>
-
-          <div id="aria2-tasks-list" class="queue-list queue-list--scroll"></div>
-        </div>
-
-        <div id="ariang-classic-pane" class="ariang-frame-wrap" hidden>
-          <iframe id="ariang-iframe" class="ariang-frame" title="Classic AriaNg Web Interface" loading="lazy"></iframe>
-        </div>
-      </section>
-    </div>
-
-    <!-- ===================================================================
          VIEW 4: EXTENSIONS (Browser Companions & Server Engines)
          =================================================================== -->
     <div id="view-extensions" class="view-pane" hidden>
@@ -3854,7 +3509,6 @@
         <a class="footer-link" href="/api/extension/chrome.zip" download="nesthub-chrome-extension.zip">Chrome Ext</a>
         <a class="footer-link" href="/api/userscript" download="nesthub-hls.user.js">Userscript</a>
         <a class="footer-link" href="/files/" data-view-tab="files">Files</a>
-        <a class="footer-link" href="/ariang/" data-view-tab="ariang">AriaNG</a>
       </div>
     </div>
   </footer>
@@ -4008,160 +3662,6 @@
   </dialog>
 
 
-  <!-- Aria2 Task Files & Selective Download Dialog -->
-  <dialog id="aria2-files-dialog" closedby="any" aria-labelledby="aria2-files-title">
-    <div class="dialog-head">
-      <h2 id="aria2-files-title" class="dialog-title">Task Files</h2>
-      <button id="aria2-files-close" type="button" class="btn btn--ghost btn--icon btn--sm" aria-label="Close files dialog">
-        <svg class="icon icon--sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" x2="6" y1="6" y2="18"/><line x1="6" x2="18" y1="6" y2="18"/></svg>
-      </button>
-    </div>
-    <div class="dialog-body">
-      <div class="field-top">
-        <span id="aria2-files-summary" class="micro-label">0 files</span>
-        <div class="tool-cluster">
-          <button id="aria2-files-all" type="button" class="btn btn--ghost btn--sm">Select All</button>
-          <button id="aria2-files-none" type="button" class="btn btn--ghost btn--sm">None</button>
-        </div>
-      </div>
-      <div id="aria2-files-list" class="aria2-files-list"></div>
-    </div>
-    <div class="dialog-foot dialog-foot--split">
-      <span id="aria2-files-gid" class="micro-label"></span>
-      <div class="tool-cluster">
-        <button id="aria2-files-apply" type="button" class="btn btn--primary" hidden>Apply Selection</button>
-        <form method="dialog"><button type="submit" value="close" class="btn btn--secondary">Close</button></form>
-      </div>
-    </div>
-  </dialog>
-
-  <!-- Aria2 Torrent Peers Dialog -->
-  <dialog id="aria2-peers-dialog" closedby="any" aria-labelledby="aria2-peers-title">
-    <div class="dialog-head">
-      <h2 id="aria2-peers-title" class="dialog-title">Connected Peers</h2>
-      <button id="aria2-peers-close" type="button" class="btn btn--ghost btn--icon btn--sm" aria-label="Close peers dialog">
-        <svg class="icon icon--sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" x2="6" y1="6" y2="18"/><line x1="6" x2="18" y1="6" y2="18"/></svg>
-      </button>
-    </div>
-    <div class="dialog-body">
-      <div class="field-top">
-        <span id="aria2-peers-summary" class="micro-label">0 peers</span>
-        <button id="aria2-peers-refresh" type="button" class="btn btn--ghost btn--sm">Refresh</button>
-      </div>
-      <div id="aria2-peers-list" class="aria2-peers-list"></div>
-    </div>
-    <div class="dialog-foot">
-      <form method="dialog"><button type="submit" value="close" class="btn btn--primary">Close</button></form>
-    </div>
-  </dialog>
-
-  <!-- Aria2 Per-Task Options Dialog -->
-  <dialog id="aria2-task-opts-dialog" class="dialog-narrow" closedby="any" aria-labelledby="aria2-task-opts-title">
-    <form id="aria2-task-opts-form" method="dialog">
-      <div class="dialog-head">
-        <h2 id="aria2-task-opts-title" class="dialog-title">Task Options</h2>
-        <button id="aria2-task-opts-close" type="button" class="btn btn--ghost btn--icon btn--sm" aria-label="Close options dialog">
-          <svg class="icon icon--sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" x2="6" y1="6" y2="18"/><line x1="6" x2="18" y1="6" y2="18"/></svg>
-        </button>
-      </div>
-      <div class="dialog-body">
-        <div class="aria2-opts-grid">
-          <div class="field">
-            <label for="a2to-dl" class="field-label">Max DL Speed</label>
-            <input id="a2to-dl" type="text" class="input input--mono input--sm" placeholder="0 or 5M">
-          </div>
-          <div class="field">
-            <label for="a2to-ul" class="field-label">Max UL Speed</label>
-            <input id="a2to-ul" type="text" class="input input--mono input--sm" placeholder="0 or 1M">
-          </div>
-          <div class="field">
-            <label for="a2to-split" class="field-label">Split / Conns</label>
-            <input id="a2to-split" type="number" min="1" max="32" class="input input--mono input--sm">
-          </div>
-          <div class="field">
-            <label for="a2to-peers" class="field-label">BT Max Peers</label>
-            <input id="a2to-peers" type="number" min="0" max="200" class="input input--mono input--sm">
-          </div>
-          <div class="field">
-            <label for="a2to-seed-time" class="field-label">Seed Time (min)</label>
-            <input id="a2to-seed-time" type="number" min="0" step="1" class="input input--mono input--sm">
-          </div>
-          <div class="field">
-            <label for="a2to-seed-ratio" class="field-label">Seed Ratio</label>
-            <input id="a2to-seed-ratio" type="number" min="0" step="0.1" class="input input--mono input--sm">
-          </div>
-        </div>
-      </div>
-      <div class="dialog-foot">
-        <button id="aria2-task-opts-cancel" type="button" class="btn btn--secondary">Cancel</button>
-        <button type="submit" class="btn btn--primary">Save Options</button>
-      </div>
-    </form>
-  </dialog>
-
-  <!-- Aria2 Global Daemon Settings Dialog -->
-  <dialog id="aria2-settings-dialog" closedby="any" aria-labelledby="aria2-settings-title">
-    <form id="aria2-settings-form" method="dialog">
-      <div class="dialog-head">
-        <h2 id="aria2-settings-title" class="dialog-title">Aria2 Daemon Settings</h2>
-        <button id="aria2-settings-close" type="button" class="btn btn--ghost btn--icon btn--sm" aria-label="Close settings dialog">
-          <svg class="icon icon--sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" x2="6" y1="6" y2="18"/><line x1="6" x2="18" y1="6" y2="18"/></svg>
-        </button>
-      </div>
-      <div class="dialog-body">
-        <div class="aria2-opts-grid">
-          <div class="field">
-            <label for="a2g-max-conc" class="field-label">Max Concurrent Tasks</label>
-            <input id="a2g-max-conc" type="number" min="1" max="32" class="input input--mono input--sm">
-          </div>
-          <div class="field">
-            <label for="a2g-dl" class="field-label">Overall DL Limit</label>
-            <input id="a2g-dl" type="text" class="input input--mono input--sm" placeholder="0 = unlimited">
-          </div>
-          <div class="field">
-            <label for="a2g-ul" class="field-label">Overall UL Limit</label>
-            <input id="a2g-ul" type="text" class="input input--mono input--sm" placeholder="0 = unlimited">
-          </div>
-          <div class="field">
-            <label for="a2g-split" class="field-label">Default Split</label>
-            <input id="a2g-split" type="number" min="1" max="32" class="input input--mono input--sm">
-          </div>
-          <div class="field">
-            <label for="a2g-max-srv" class="field-label">Max Conns / Server</label>
-            <input id="a2g-max-srv" type="number" min="1" max="16" class="input input--mono input--sm">
-          </div>
-          <div class="field">
-            <label for="a2g-peers" class="field-label">BT Max Peers</label>
-            <input id="a2g-peers" type="number" min="0" max="200" class="input input--mono input--sm">
-          </div>
-          <div class="field">
-            <label for="a2g-seed-time" class="field-label">Default Seed Time (min)</label>
-            <input id="a2g-seed-time" type="number" min="0" step="1" class="input input--mono input--sm">
-          </div>
-          <div class="field">
-            <label for="a2g-seed-ratio" class="field-label">Default Seed Ratio</label>
-            <input id="a2g-seed-ratio" type="number" min="0" step="0.1" class="input input--mono input--sm">
-          </div>
-          <div class="field">
-            <label for="a2g-tries" class="field-label">Max HTTP Retries</label>
-            <input id="a2g-tries" type="number" min="0" max="50" class="input input--mono input--sm">
-          </div>
-        </div>
-        <div class="aria2-check-row">
-          <label class="aria2-check"><input id="a2g-keepalive" type="checkbox"><span>HTTP keep-alive (keep OFF for Cloudflare redirect safety)</span></label>
-          <label class="aria2-check"><input id="a2g-bt-meta" type="checkbox"><span>Save .torrent metadata</span></label>
-          <label class="aria2-check"><input id="a2g-follow" type="checkbox"><span>Auto-follow .torrent files</span></label>
-          <label class="aria2-check"><input id="a2g-utf8" type="checkbox"><span>UTF-8 Content-Disposition</span></label>
-        </div>
-        <div class="field-hint mono" id="aria2-settings-readonly">DHT: -- · Port: -- · Alloc: -- · RPC Max: --</div>
-      </div>
-      <div class="dialog-foot">
-        <button id="aria2-settings-cancel" type="button" class="btn btn--secondary">Cancel</button>
-        <button type="submit" class="btn btn--primary">Save Daemon Settings</button>
-      </div>
-    </form>
-  </dialog>
-
   <div id="toast-region" class="toast-region" popover="manual" role="region" aria-label="Notifications"></div>
   <p class="visually-hidden">Notification announcements</p>
   <div id="notif-announcer" class="visually-hidden" aria-live="polite"></div>
@@ -4235,6 +3735,7 @@
         warn: () => makeIcon([['path', { d: 'M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z' }], ['line', { x1: 12, x2: 12, y1: 9, y2: 13 }], ['line', { x1: 12, x2: 12.01, y1: 17, y2: 17 }]], 'icon icon--sm'),
         alert: () => makeIcon([['circle', { cx: 12, cy: 12, r: 9 }], ['line', { x1: 12, x2: 12, y1: 8, y2: 12 }], ['line', { x1: 12, x2: 12.01, y1: 16, y2: 16 }]], 'icon icon--sm'),
         info: () => makeIcon([['circle', { cx: 12, cy: 12, r: 9 }], ['line', { x1: 12, x2: 12, y1: 16, y2: 12 }], ['line', { x1: 12, x2: 12.01, y1: 8, y2: 8 }]], 'icon icon--sm'),
+        ariang: () => makeIcon([['circle', { cx: 12, cy: 12, r: 9 }], 'M12 8v8', 'm8 12 4 4 4-4']),
         abyss: () => makeIcon([['polygon', { points: '5 3 19 12 5 21 5 3' }]]),
         bolt: () => makeIcon([['polygon', { points: '13 2 3 14 12 14 11 22 21 10 12 10 13 2' }]]),
         puzzle: () => makeIcon(['M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z'])
@@ -5105,16 +4606,6 @@
       });
       engineRadios.forEach((r) => r.addEventListener('change', syncConnNotes));
 
-      const aria2ConnNote = document.getElementById('aria2-conn-note');
-      const aria2ConnSelect = createCustomSelect({
-        options: CONN_PRESETS,
-        value: '8',
-        labelledBy: 'aria2-conns-label',
-        onChange: (val) => {
-          if (aria2ConnNote) aria2ConnNote.hidden = Number(val) <= 16;
-        }
-      });
-      document.getElementById('aria2-conn-mount').append(aria2ConnSelect.el);
 
 
 
@@ -5984,9 +5475,9 @@
         if (pending.kind === 'job') {
           if (action === 'keep') deleteQueueEntryOnly(pending.job);
           else if (action === 'delete_file') deleteQueueAndFile(pending.job);
-        } else if (pending.kind === 'aria2') {
-          if (action === 'keep') runAria2Action('remove', pending.task.gid);
-          else if (action === 'delete_file') runAria2Action('delete_files', pending.task.gid);
+        } else if (pending.kind === 'custom') {
+          if (action === 'keep' && typeof pending.onKeep === 'function') pending.onKeep();
+          else if (action === 'delete_file' && typeof pending.onDelete === 'function') pending.onDelete();
         } else if (pending.kind === 'file' && action === 'delete_file') {
           deleteLibraryFile(pending.fileName);
         } else if (pending.kind === 'fs' && action === 'delete_file') {
@@ -6600,6 +6091,10 @@
           const cur = rec.item;
           if (cur.is_dir) loadFilesDirectory(cur.path);
           else if (cur.kind === 'torrent' || cur.kind === 'metalink') {
+            if (!extMetaMap.has('ariang')) {
+              showToast('AriaNG extension is not installed', 'warn');
+              return;
+            }
             try {
               const res = await apiFetch('/api/aria2/torrent-from-file', {
                 method: 'POST',
@@ -6872,756 +6367,6 @@
       });
 
       // =====================================================================
-      // KEYED IN-PLACE ARIA2 / ARIANG MANAGER (Full HTTP + BitTorrent Support)
-      // =====================================================================
-      const aria2DaemonPill = document.getElementById('aria2-daemon-pill');
-      const aria2GlobalSpeed = document.getElementById('aria2-global-speed');
-      const aria2OptsSummary = document.getElementById('aria2-opts-summary');
-      const aria2ModeNative = document.getElementById('aria2-mode-native');
-      const aria2ModeClassic = document.getElementById('aria2-mode-classic');
-      const aria2NativePane = document.getElementById('ariang-native-pane');
-      const aria2ClassicPane = document.getElementById('ariang-classic-pane');
-      const aria2Iframe = document.getElementById('ariang-iframe');
-      const aria2AddForm = document.getElementById('aria2-add-form');
-      const aria2UriInput = document.getElementById('aria2-uri-input');
-      const aria2OutName = document.getElementById('aria2-out-name');
-      const aria2DirInput = document.getElementById('aria2-dir-input');
-      const aria2SeedTimeInput = document.getElementById('aria2-seed-time');
-      const aria2DlLimitInput = document.getElementById('aria2-dl-limit');
-      const aria2UlLimitInput = document.getElementById('aria2-ul-limit');
-      const aria2HeadersInput = document.getElementById('aria2-headers-input');
-      const aria2OptSequential = document.getElementById('aria2-opt-sequential');
-      const aria2OptPause = document.getElementById('aria2-opt-pause');
-      const aria2OptPauseMeta = document.getElementById('aria2-opt-pause-meta');
-      const aria2OptMirrors = document.getElementById('aria2-opt-mirrors');
-      const aria2Dropzone = document.getElementById('aria2-dropzone');
-      const aria2TorrentBtn = document.getElementById('aria2-torrent-btn');
-      const aria2TorrentInput = document.getElementById('aria2-torrent-input');
-      const aria2TorrentStatus = document.getElementById('aria2-torrent-status');
-      const aria2AddBtn = document.getElementById('aria2-add-btn');
-      const aria2TasksList = document.getElementById('aria2-tasks-list');
-      const aria2FilterBtns = Array.from(document.querySelectorAll('.aria2-filter-btn'));
-
-      const aria2FilesDialog = document.getElementById('aria2-files-dialog');
-      const aria2FilesTitle = document.getElementById('aria2-files-title');
-      const aria2FilesSummary = document.getElementById('aria2-files-summary');
-      const aria2FilesList = document.getElementById('aria2-files-list');
-      const aria2FilesGid = document.getElementById('aria2-files-gid');
-      const aria2FilesApply = document.getElementById('aria2-files-apply');
-
-      const aria2PeersDialog = document.getElementById('aria2-peers-dialog');
-      const aria2PeersTitle = document.getElementById('aria2-peers-title');
-      const aria2PeersSummary = document.getElementById('aria2-peers-summary');
-      const aria2PeersList = document.getElementById('aria2-peers-list');
-
-      const aria2TaskOptsDialog = document.getElementById('aria2-task-opts-dialog');
-      const aria2TaskOptsForm = document.getElementById('aria2-task-opts-form');
-      const aria2TaskOptsTitle = document.getElementById('aria2-task-opts-title');
-
-      const aria2SettingsDialog = document.getElementById('aria2-settings-dialog');
-      const aria2SettingsForm = document.getElementById('aria2-settings-form');
-      const aria2SettingsReadonly = document.getElementById('aria2-settings-readonly');
-
-      let aria2Filter = 'all';
-      let aria2ClassicMode = false;
-      let aria2Snapshot = null;
-      let aria2PollTimer = null;
-      let activeFilesGid = '';
-      let activeFilesEditable = false;
-      let activePeersGid = '';
-      let activeOptsGid = '';
-      const aria2Nodes = new Map();
-      let aria2EmptyNode = null;
-
-      const aria2TaskTitle = (t) => {
-        if (t?.display_name) return t.display_name;
-        if (t?.bittorrent?.info?.name) return t.bittorrent.info.name;
-        const f = Array.isArray(t?.files) ? t.files[0] : null;
-        if (f?.path) {
-          const leaf = String(f.path).split(/[/\\]/).pop();
-          if (leaf) return leaf;
-        }
-        const uri = f?.uris?.[0]?.uri || '';
-        return uri.split('?')[0].split('/').pop() || t.gid || 'Aria2 Task';
-      };
-
-      const aria2RelDownloadPath = (t) => {
-        if (typeof t?.rel_path === 'string' && t.rel_path) return t.rel_path;
-        if (t?.is_metadata) return '';
-        const f0 = Array.isArray(t?.files) && t.files[0]?.path ? String(t.files[0].path) : '';
-        if (!f0 || f0.startsWith('[METADATA]')) return '';
-        const rootDir = String(aria2Snapshot?.download_dir || '').replace(/\\/g, '/').replace(/\/+$/, '');
-        const normF = f0.replace(/\\/g, '/');
-        if (rootDir && normF.startsWith(`${rootDir}/`)) return normF.slice(rootDir.length + 1);
-        const marker = '/downloads/';
-        const idx = normF.indexOf(marker);
-        if (idx >= 0) return normF.slice(idx + marker.length);
-        return '';
-      };
-
-      const aria2KindLabel = (t) => {
-        if (t?.is_metadata) return 'Metadata';
-        if (t?.is_seeding) return 'Seeding';
-        if (t?.is_torrent) return t?.is_multi_file ? `Torrent · ${t.file_count}f` : 'Torrent';
-        const uri = t?.files?.[0]?.uris?.[0]?.uri || '';
-        if (/\.(metalink|meta4)(\?|#|$)/i.test(uri)) return 'Metalink';
-        return 'HTTP';
-      };
-
-      const aria2ParseHeadersField = () => {
-        const raw = (aria2HeadersInput?.value || '').trim();
-        if (!raw) return { ok: true, headers: null };
-        try {
-          const parsed = JSON.parse(raw);
-          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-            return { ok: false, error: 'Headers must be a JSON object' };
-          }
-          const cleaned = {};
-          for (const [k, v] of Object.entries(parsed)) {
-            if (typeof v === 'string' && v.trim()) cleaned[k] = v.trim();
-          }
-          return { ok: true, headers: Object.keys(cleaned).length ? cleaned : null };
-        } catch (_) {
-          return { ok: false, error: 'Invalid JSON in Aria2 Headers field' };
-        }
-      };
-
-      const aria2CollectFormOptions = () => {
-        const out = {};
-        const st = aria2SeedTimeInput?.value?.trim();
-        if (st !== '' && Number.isFinite(Number(st)) && Number(st) >= 0) out.seed_time = Number(st);
-        const dl = aria2DlLimitInput?.value?.trim();
-        if (dl) out.max_download_limit = dl;
-        const ul = aria2UlLimitInput?.value?.trim();
-        if (ul) out.max_upload_limit = ul;
-        if (aria2OptSequential?.checked) out.sequential = true;
-        if (aria2OptPause?.checked) out.pause = true;
-        if (aria2OptPauseMeta?.checked) out.pause_metadata = true;
-        return out;
-      };
-
-      const isMediaPath = (p) => /\.(mp4|m4v|mkv|webm|mov|avi|ts|mp3|m4a|flac|wav|ogg)$/i.test(String(p || ''));
-
-      const openAria2FilesDialog = async (task) => {
-        activeFilesGid = task.gid;
-        activeFilesEditable = Boolean(task.is_multi_file || (task.is_torrent && !task.is_metadata))
-          && ['active', 'waiting', 'paused'].includes(task.status);
-        aria2FilesTitle.textContent = aria2TaskTitle(task);
-        aria2FilesGid.textContent = `GID ${task.gid}`;
-        aria2FilesSummary.textContent = 'Loading files...';
-        aria2FilesList.textContent = '';
-        aria2FilesApply.hidden = !activeFilesEditable;
-        aria2FilesDialog.showModal?.();
-        try {
-          const res = await apiFetch(`/api/aria2/tasks/${encodeURIComponent(task.gid)}/files`);
-          const d = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(d.error || 'Could not load files');
-          const files = Array.isArray(d.files) ? d.files : [];
-          aria2FilesSummary.textContent = `${files.length} file${files.length === 1 ? '' : 's'}${activeFilesEditable ? ' · check files to download' : ''}`;
-          if (!files.length) {
-            aria2FilesList.append(el('div', { className: 'empty-sub', textContent: 'No file entries available yet (waiting for metadata).' }));
-            return;
-          }
-          files.forEach((f) => {
-            const total = Number(f.length || 0);
-            const done = Number(f.completedLength || 0);
-            const pct = total > 0 ? Math.min(100, (done / total) * 100) : 0;
-            const cb = el('input', {
-              type: 'checkbox',
-              dataset: { fileIdx: String(f.index) }
-            });
-            cb.checked = f.selected !== 'false';
-            cb.disabled = !activeFilesEditable;
-            const labelName = f.rel_path || String(f.path || '').split(/[/\\]/).pop() || `File ${f.index}`;
-            const actions = el('div', { className: 'tool-cluster' });
-            if (f.is_complete && f.rel_path) {
-              if (f.is_media) {
-                const pb = el('button', { type: 'button', className: 'btn btn--secondary btn--sm', textContent: 'Play' });
-                pb.addEventListener('click', () => {
-                  aria2FilesDialog.close();
-                  openPlayer(f.rel_path);
-                });
-                actions.append(pb);
-              }
-              actions.append(el('a', {
-                className: 'btn btn--ghost btn--sm',
-                href: buildFileUrl(f.rel_path, null, true),
-                download: labelName.split('/').pop() || 'file',
-                textContent: 'Save'
-              }));
-            }
-            const prog = el('progress', { className: 'job-progress', max: '100', value: String(pct) });
-            aria2FilesList.append(el('div', { className: 'aria2-file-row' }, [
-              cb,
-              el('div', { className: 'aria2-file-main' }, [
-                el('span', { className: 'aria2-file-name', textContent: labelName }),
-                prog,
-                el('span', { className: 'aria2-file-meta', textContent: `${formatBytes(done)} / ${formatBytes(total)} · ${pct.toFixed(0)}%` })
-              ]),
-              actions
-            ]));
-          });
-        } catch (err) {
-          aria2FilesSummary.textContent = err.message || 'Failed loading files';
-        }
-      };
-
-      const loadAria2Peers = async () => {
-        if (!activePeersGid) return;
-        aria2PeersSummary.textContent = 'Refreshing...';
-        aria2PeersList.textContent = '';
-        try {
-          const res = await apiFetch(`/api/aria2/tasks/${encodeURIComponent(activePeersGid)}/peers`);
-          const d = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(d.error || 'Could not load peers');
-          const peers = Array.isArray(d.peers) ? d.peers : [];
-          aria2PeersSummary.textContent = `${peers.length} connected peer${peers.length === 1 ? '' : 's'}`;
-          if (!peers.length) {
-            aria2PeersList.append(el('div', { className: 'empty-sub', textContent: 'No active peers right now. DHT/trackers may still be discovering peers.' }));
-            return;
-          }
-          peers.forEach((p) => {
-            const addr = `${p.ip || '?'}:${p.port || '?'}`;
-            const isSeed = p.seeder === 'true';
-            aria2PeersList.append(el('div', { className: 'aria2-peer-row' }, [
-              el('div', { className: 'tool-cluster' }, [
-                el('span', { textContent: addr }),
-                el('span', { className: `badge${isSeed ? ' badge--ok' : ''}`, textContent: isSeed ? 'Seeder' : 'Peer' })
-              ]),
-              el('span', { className: 'micro-label', textContent: `DL ${formatSpeed(Number(p.downloadSpeed || 0))} · UL ${formatSpeed(Number(p.uploadSpeed || 0))}` })
-            ]));
-          });
-        } catch (err) {
-          aria2PeersSummary.textContent = err.message || 'Failed loading peers';
-        }
-      };
-
-      const openAria2PeersDialog = (task) => {
-        activePeersGid = task.gid;
-        aria2PeersTitle.textContent = `Peers — ${aria2TaskTitle(task)}`;
-        aria2PeersDialog.showModal?.();
-        loadAria2Peers();
-      };
-
-      const openAria2TaskOptsDialog = async (task) => {
-        activeOptsGid = task.gid;
-        aria2TaskOptsTitle.textContent = `Options — ${aria2TaskTitle(task)}`;
-        aria2TaskOptsDialog.showModal?.();
-        try {
-          const res = await apiFetch(`/api/aria2/tasks/${encodeURIComponent(task.gid)}/options`);
-          const d = await res.json().catch(() => ({}));
-          const o = d.options || {};
-          document.getElementById('a2to-dl').value = o['max-download-limit'] || '0';
-          document.getElementById('a2to-ul').value = o['max-upload-limit'] || '0';
-          document.getElementById('a2to-split').value = o['split'] || '8';
-          document.getElementById('a2to-peers').value = o['bt-max-peers'] || '40';
-          document.getElementById('a2to-seed-time').value = o['seed-time'] ?? '0';
-          document.getElementById('a2to-seed-ratio').value = o['seed-ratio'] ?? '1.0';
-        } catch (_) {}
-      };
-
-      const openAria2SettingsDialog = async () => {
-        aria2SettingsDialog.showModal?.();
-        try {
-          const res = await apiFetch('/api/aria2/options');
-          const d = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(d.error || 'Could not load Aria2 options');
-          const o = d.options || {};
-          document.getElementById('a2g-max-conc').value = o['max-concurrent-downloads'] || '5';
-          document.getElementById('a2g-dl').value = o['max-overall-download-limit'] || '0';
-          document.getElementById('a2g-ul').value = o['max-overall-upload-limit'] || '0';
-          document.getElementById('a2g-split').value = o['split'] || '16';
-          document.getElementById('a2g-max-srv').value = o['max-connection-per-server'] || '16';
-          document.getElementById('a2g-peers').value = o['bt-max-peers'] || '40';
-          document.getElementById('a2g-seed-time').value = o['seed-time'] ?? '0';
-          document.getElementById('a2g-seed-ratio').value = o['seed-ratio'] ?? '1.0';
-          document.getElementById('a2g-tries').value = o['max-tries'] || '5';
-          document.getElementById('a2g-keepalive').checked = o['enable-http-keep-alive'] === 'true';
-          document.getElementById('a2g-bt-meta').checked = o['bt-save-metadata'] === 'true';
-          document.getElementById('a2g-follow').checked = o['follow-torrent'] === 'true' || o['follow-torrent'] === 'mem';
-          document.getElementById('a2g-utf8').checked = o['content-disposition-default-utf8'] === 'true';
-          aria2SettingsReadonly.textContent = `DHT v4:${o['enable-dht'] || '?'} v6:${o['enable-dht6'] || '?'} · PEX:${o['enable-peer-exchange'] || '?'} · Port:${o['listen-port'] || '?'} · Alloc:${o['file-allocation'] || '?'} · RPC Max:${o['rpc-max-request-size'] || '?'}`;
-        } catch (err) {
-          showToast(err.message || 'Failed loading settings', 'danger');
-        }
-      };
-
-      const createAria2CardRecord = (gid) => {
-        const nameWrap = createFilenameNode('');
-        const statusPill = el('span', { className: 'status-pill' });
-        const metaLeft = el('span');
-        const metaRight = el('span');
-        const progress = el('progress', { className: 'job-progress', max: '100', value: '0' });
-        const errorBox = el('div', { className: 'job-error', hidden: true });
-        const kindBadge = el('span', { className: 'badge' });
-        const hashBtn = el('button', { type: 'button', className: 'aria2-hash-btn', hidden: true, title: 'Copy infoHash' });
-        hashBtn.addEventListener('click', () => {
-          if (rec.task?.infoHash) copyWithFeedback(rec.task.infoHash, hashBtn, 'InfoHash copied');
-        });
-        const gidLabel = el('span', { className: 'micro-label' });
-
-        const playBtn = el('button', { type: 'button', className: 'btn btn--secondary btn--sm', textContent: 'Play' });
-        playBtn.addEventListener('click', () => {
-          const rel = aria2RelDownloadPath(rec.task);
-          if (!rel) return;
-          if (rec.task.rel_is_dir || rec.task.is_multi_file) {
-            fmCurrentPath = rel;
-            switchView('files', true);
-          } else {
-            openPlayer(rel);
-          }
-        });
-        const dlLink = el('a', { className: 'btn btn--ghost btn--sm', textContent: 'Save' });
-        const filesBtn = el('button', { type: 'button', className: 'btn btn--ghost btn--sm', textContent: 'Files' });
-        filesBtn.addEventListener('click', () => openAria2FilesDialog(rec.task));
-        const peersBtn = el('button', { type: 'button', className: 'btn btn--ghost btn--sm', textContent: 'Peers' });
-        peersBtn.addEventListener('click', () => openAria2PeersDialog(rec.task));
-        const optsBtn = el('button', { type: 'button', className: 'btn btn--ghost btn--sm', textContent: 'Opts' });
-        optsBtn.addEventListener('click', () => openAria2TaskOptsDialog(rec.task));
-        const retryBtn = el('button', { type: 'button', className: 'btn btn--ghost btn--sm', textContent: 'Retry' });
-        retryBtn.addEventListener('click', () => runAria2Action('retry', rec.task.gid));
-
-        const toggleBtn = el('button', { type: 'button', className: 'btn btn--ghost btn--sm' });
-        toggleBtn.addEventListener('click', () => {
-          const act = rec.task.status === 'paused' ? 'resume' : 'pause';
-          runAria2Action(act, rec.task.gid);
-        });
-
-        const rmBtn = el('button', { type: 'button', className: 'btn btn--ghost btn--icon btn--sm', title: 'Remove task only', 'aria-label': 'Remove task only' }, [ICONS.xRemove()]);
-        rmBtn.addEventListener('click', () => runAria2Action('remove', rec.task.gid));
-
-        const delBtn = el('button', { type: 'button', className: 'btn btn--danger btn--icon btn--sm', title: 'Delete task or files', 'aria-label': 'Delete task or files' }, [ICONS.trash()]);
-        delBtn.addEventListener('click', () => {
-          pendingDeleteAction = { kind: 'aria2', task: rec.task };
-          deleteTitle.textContent = 'Delete Aria2 Task';
-          deleteDesc.textContent = `Delete "${aria2TaskTitle(rec.task)}" files from disk, or remove only the Aria2 task?`;
-          deleteKeepBtn.textContent = 'Task Only';
-          deleteKeepBtn.hidden = false;
-          deleteFileBtn.hidden = false;
-          deleteDialog.showModal?.();
-        });
-
-        const card = el('article', { className: 'transfer-card', dataset: { gid } }, [
-          el('div', { className: 'transfer-top' }, [nameWrap, statusPill]),
-          el('div', { className: 'job-meta-line' }, [metaLeft, metaRight]),
-          progress,
-          el('div', { className: 'transfer-controls', style: { flexWrap: 'wrap' } }, [
-            el('div', { className: 'transfer-left-tools', style: { flexWrap: 'wrap' } }, [
-              kindBadge,
-              hashBtn,
-              gidLabel
-            ]),
-            el('div', { className: 'transfer-actions', style: { flexWrap: 'wrap' } }, [
-              playBtn, dlLink, filesBtn, peersBtn, optsBtn, toggleBtn, retryBtn, rmBtn, delBtn
-            ])
-          ]),
-          errorBox
-        ]);
-
-        const rec = {
-          card, task: null, nameWrap, statusPill, metaLeft, metaRight, progress,
-          kindBadge, hashBtn, gidLabel, playBtn, dlLink, filesBtn, peersBtn, optsBtn,
-          toggleBtn, retryBtn, rmBtn, delBtn, errorBox
-        };
-        return rec;
-      };
-
-      const renderAria2Tasks = () => {
-        if (!aria2Snapshot || !aria2Snapshot.available) {
-          for (const [, rec] of aria2Nodes.entries()) rec.card.remove();
-          aria2Nodes.clear();
-          aria2DaemonPill.dataset.status = 'offline';
-          aria2DaemonPill.textContent = 'Offline';
-          aria2GlobalSpeed.textContent = aria2Snapshot?.error || 'Daemon unreachable';
-          if (!aria2EmptyNode) {
-            aria2EmptyNode = el('div', { className: 'empty-state' }, [el('p', { className: 'empty-title' }), el('p', { className: 'empty-sub' })]);
-          }
-          aria2EmptyNode.children[0].textContent = 'Aria2 daemon unavailable';
-          aria2EmptyNode.children[1].textContent = aria2Snapshot?.error || 'Ensure aria2c is running with RPC enabled.';
-          if (!aria2EmptyNode.isConnected) aria2TasksList.append(aria2EmptyNode);
-          return;
-        }
-
-        const g = aria2Snapshot.global || {};
-        const o = aria2Snapshot.options || {};
-        aria2DaemonPill.dataset.status = 'online';
-        aria2DaemonPill.textContent = `v${aria2Snapshot.version?.version || '?'} Online`;
-        aria2GlobalSpeed.textContent = `DL ${formatSpeed(Number(g.downloadSpeed || 0))} · UL ${formatSpeed(Number(g.uploadSpeed || 0))} · ${g.numActive || 0} active`;
-        if (aria2OptsSummary) {
-          const dht = o['enable-dht'] === 'true' ? 'DHT ON' : 'DHT OFF';
-          const ka = o['enable-http-keep-alive'] === 'false' ? 'KeepAlive OFF' : 'KeepAlive ON';
-          const st = o['seed-time'] === '0' ? 'stop on finish' : `seed ${o['seed-time'] || '?'}m`;
-          aria2OptsSummary.textContent = `${dht} · ${ka} · ${st}`;
-        }
-
-        const active = Array.isArray(aria2Snapshot.active) ? aria2Snapshot.active : [];
-        const waiting = Array.isArray(aria2Snapshot.waiting) ? aria2Snapshot.waiting : [];
-        const stopped = Array.isArray(aria2Snapshot.stopped) ? aria2Snapshot.stopped : [];
-        let rawList = aria2Filter === 'active'
-          ? [...active, ...waiting]
-          : (aria2Filter === 'stopped'
-              ? stopped
-              : (aria2Filter === 'torrents'
-                  ? [...active, ...waiting, ...stopped].filter((t) => t.is_torrent)
-                  : [...active, ...waiting, ...stopped]));
-
-        const visible = new Set(rawList.map((t) => t.gid));
-        for (const [gid, rec] of aria2Nodes.entries()) {
-          if (!visible.has(gid)) { rec.card.remove(); aria2Nodes.delete(gid); }
-        }
-
-        if (rawList.length === 0) {
-          if (!aria2EmptyNode) {
-            aria2EmptyNode = el('div', { className: 'empty-state' }, [el('p', { className: 'empty-title' }), el('p', { className: 'empty-sub' })]);
-          }
-          aria2EmptyNode.children[0].textContent = aria2Filter === 'torrents' ? 'No torrent tasks' : 'No Aria2 tasks';
-          aria2EmptyNode.children[1].textContent = aria2Filter === 'torrents'
-            ? 'Paste a magnet:? link or drop a .torrent file above.'
-            : 'Add an HTTP/HTTPS link, magnet URI, or upload a .torrent file above.';
-          if (!aria2EmptyNode.isConnected) aria2TasksList.append(aria2EmptyNode);
-          return;
-        }
-        aria2EmptyNode?.remove();
-
-        rawList.forEach((t, idx) => {
-          let rec = aria2Nodes.get(t.gid);
-          if (!rec) { rec = createAria2CardRecord(t.gid); aria2Nodes.set(t.gid, rec); }
-          rec.task = t;
-
-          const total = Number(t.totalLength || 0);
-          const done = Number(t.completedLength || 0);
-          const dlSpeed = Number(t.downloadSpeed || 0);
-          const ulSpeed = Number(t.uploadSpeed || 0);
-          const peers = Number(t.connections || 0);
-          const seeders = Number(t.numSeeders || 0);
-          const pct = t.is_metadata ? 0 : (total > 0 ? Math.min(100, (done / total) * 100) : (t.status === 'complete' ? 100 : 0));
-          const eta = dlSpeed > 0 && total > done ? formatEta((total - done) / dlSpeed) : '';
-          const visualStatus = t.is_seeding ? 'seeding' : (t.status || 'waiting');
-
-          setFilenameContent(rec.nameWrap, aria2TaskTitle(t));
-          rec.statusPill.dataset.status = visualStatus;
-          rec.statusPill.textContent = t.is_metadata && t.status === 'active' ? 'Metadata' : statusLabel(visualStatus);
-
-          const leftParts = [`${formatBytes(done)}${total > 0 ? ' / ' + formatBytes(total) : ''}`];
-          if (eta) leftParts.push(`ETA ${eta}`);
-          if (t.is_torrent && !t.is_metadata) leftParts.push(`${peers}P/${seeders}S`);
-          rec.metaLeft.textContent = leftParts.join(' · ');
-
-          const rightParts = [];
-          if (dlSpeed > 0) rightParts.push(`↓ ${formatSpeed(dlSpeed)}`);
-          if (ulSpeed > 0) rightParts.push(`↑ ${formatSpeed(ulSpeed)}`);
-          rightParts.push(t.is_metadata && t.status === 'active' ? 'fetching' : `${pct.toFixed(1)}%`);
-          rec.metaRight.textContent = rightParts.join(' · ');
-
-          rec.progress.value = pct;
-          rec.progress.style.setProperty('--progress-fill', progressColor(visualStatus));
-
-          rec.kindBadge.textContent = aria2KindLabel(t);
-          rec.kindBadge.className = `badge${t.is_metadata ? ' badge--warn' : (t.is_torrent ? ' badge--ok' : '')}`;
-
-          const hasHash = Boolean(t.infoHash);
-          rec.hashBtn.hidden = !hasHash;
-          if (hasHash) rec.hashBtn.textContent = `#${String(t.infoHash).slice(0, 8)}`;
-
-          rec.gidLabel.textContent = t.is_torrent ? t.gid : `${t.gid} · ${peers}x`;
-
-          const canToggle = t.status === 'active' || t.status === 'waiting' || t.status === 'paused';
-          rec.toggleBtn.hidden = !canToggle;
-          if (canToggle) rec.toggleBtn.textContent = t.status === 'paused' ? 'Resume' : 'Pause';
-
-          const relPath = aria2RelDownloadPath(t);
-          const isFolder = Boolean(t.rel_is_dir || t.is_multi_file);
-          const isDone = (t.status === 'complete' || t.is_seeding) && Boolean(relPath) && !t.is_metadata;
-          rec.playBtn.hidden = !(isDone && (isFolder || isMediaPath(relPath)));
-          rec.playBtn.textContent = isFolder ? 'Open' : 'Play';
-          rec.dlLink.hidden = !(isDone && !isFolder);
-          if (isDone && !isFolder) {
-            const dlUrl = buildFileUrl(relPath, null, true);
-            if (rec.dlLink.getAttribute('href') !== dlUrl) rec.dlLink.setAttribute('href', dlUrl);
-            rec.dlLink.setAttribute('download', relPath.split('/').pop() || 'file');
-          }
-
-          rec.filesBtn.hidden = t.is_metadata || !Array.isArray(t.files) || t.files.length === 0;
-          rec.peersBtn.hidden = !(t.is_torrent && (t.status === 'active' || t.status === 'waiting'));
-          rec.optsBtn.hidden = !canToggle;
-          rec.retryBtn.hidden = !(t.status === 'error' || t.status === 'removed');
-          rec.delBtn.hidden = t.is_metadata;
-
-          const hasErr = Boolean(t.errorMessage || t.error_hint);
-          rec.errorBox.hidden = !hasErr;
-          if (hasErr) {
-            rec.errorBox.textContent = '';
-            if (t.error_hint) rec.errorBox.append(el('span', { className: 'job-error-hint', textContent: t.error_hint }));
-            if (t.errorMessage) rec.errorBox.append(el('span', { className: 'job-error-raw', textContent: t.errorMessage }));
-          }
-
-          const prev = idx === 0 ? null : aria2Nodes.get(rawList[idx - 1].gid)?.card;
-          const next = prev ? prev.nextElementSibling : aria2TasksList.firstElementChild;
-          if (next !== rec.card) aria2TasksList.insertBefore(rec.card, next || null);
-        });
-      };
-
-      const loadAria2Status = async () => {
-        try {
-          const res = await apiFetch('/api/aria2/status');
-          if (!res.ok) return;
-          aria2Snapshot = await res.json();
-          renderAria2Tasks();
-        } catch (_) {}
-      };
-
-      const runAria2Action = async (action, gid = null) => {
-        try {
-          const res = await apiFetch('/api/aria2/action', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action, gid })
-          });
-          const d = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(d.error || 'Aria2 action failed');
-          await loadAria2Status();
-          if (action === 'delete_files' && d.deleted_files) loadState();
-          showToast(`Aria2: ${action.replace('_', ' ')} done`, 'ok');
-        } catch (err) {
-          showToast(err.message || 'Aria2 action failed', 'danger');
-        }
-      };
-
-      const fileToBase64 = (file) => new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(new Error(`Failed reading ${file.name}`));
-        reader.readAsDataURL(file);
-      });
-
-      const uploadTorrentFiles = async (fileList) => {
-        const files = Array.from(fileList || []).filter((f) => /\.(torrent|metalink|meta4)$/i.test(f.name));
-        if (!files.length) {
-          showToast('Select a .torrent, .metalink, or .meta4 file', 'warn');
-          return;
-        }
-        aria2TorrentBtn.disabled = true;
-        aria2TorrentStatus.hidden = false;
-        let okCount = 0;
-        for (let i = 0; i < files.length; i++) {
-          const f = files[i];
-          aria2TorrentStatus.textContent = `Adding ${i + 1}/${files.length}: ${f.name}...`;
-          try {
-            const b64 = await fileToBase64(f);
-            const kind = /\.(metalink|meta4)$/i.test(f.name) ? 'metalink' : 'torrent';
-            const res = await apiFetch('/api/aria2/torrent', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                kind,
-                data_base64: b64,
-                filename: f.name,
-                dir: aria2DirInput.value.trim() || null,
-                ...aria2CollectFormOptions()
-              })
-            });
-            const d = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(d.error || 'Upload failed');
-            okCount++;
-            showToast(`Added ${f.name} (${d.gid})`, 'ok');
-          } catch (err) {
-            showToast(`${f.name}: ${err.message || 'Failed'}`, 'danger');
-          }
-        }
-        aria2TorrentStatus.textContent = '';
-        aria2TorrentStatus.hidden = true;
-        aria2TorrentInput.value = '';
-        aria2TorrentBtn.disabled = false;
-        if (okCount > 0) await loadAria2Status();
-      };
-
-      aria2TorrentBtn.addEventListener('click', () => aria2TorrentInput.click());
-      aria2TorrentInput.addEventListener('change', () => uploadTorrentFiles(aria2TorrentInput.files));
-      [aria2Dropzone, aria2AddForm].forEach((zone) => {
-        zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('is-dragover'); });
-        zone.addEventListener('dragleave', () => zone.classList.remove('is-dragover'));
-        zone.addEventListener('drop', (e) => {
-          e.preventDefault();
-          zone.classList.remove('is-dragover');
-          if (e.dataTransfer?.files?.length) uploadTorrentFiles(e.dataTransfer.files);
-        });
-      });
-
-      document.getElementById('aria2-files-close').addEventListener('click', () => aria2FilesDialog.close());
-      document.getElementById('aria2-files-all').addEventListener('click', () => {
-        aria2FilesList.querySelectorAll('input[type="checkbox"]:not(:disabled)').forEach((cb) => { cb.checked = true; });
-      });
-      document.getElementById('aria2-files-none').addEventListener('click', () => {
-        aria2FilesList.querySelectorAll('input[type="checkbox"]:not(:disabled)').forEach((cb) => { cb.checked = false; });
-      });
-      aria2FilesApply.addEventListener('click', async () => {
-        if (!activeFilesGid) return;
-        const selected = Array.from(aria2FilesList.querySelectorAll('input[type="checkbox"]'))
-          .filter((cb) => cb.checked)
-          .map((cb) => cb.dataset.fileIdx)
-          .filter(Boolean);
-        if (!selected.length) {
-          showToast('Select at least one file to download', 'warn');
-          return;
-        }
-        aria2FilesApply.disabled = true;
-        try {
-          const res = await apiFetch(`/api/aria2/tasks/${encodeURIComponent(activeFilesGid)}/options`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ 'select-file': selected.join(',') })
-          });
-          const d = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(d.error || 'Failed updating file selection');
-          showToast(`Updated selection (${selected.length} file${selected.length === 1 ? '' : 's'})`, 'ok');
-          aria2FilesDialog.close();
-          loadAria2Status();
-        } catch (err) {
-          showToast(err.message || 'Update failed', 'danger');
-        } finally {
-          aria2FilesApply.disabled = false;
-        }
-      });
-
-      document.getElementById('aria2-peers-close').addEventListener('click', () => aria2PeersDialog.close());
-      document.getElementById('aria2-peers-refresh').addEventListener('click', loadAria2Peers);
-
-      document.getElementById('aria2-task-opts-close').addEventListener('click', () => aria2TaskOptsDialog.close());
-      document.getElementById('aria2-task-opts-cancel').addEventListener('click', () => aria2TaskOptsDialog.close());
-      aria2TaskOptsForm.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        if (!activeOptsGid) return;
-        const payload = {
-          'max-download-limit': document.getElementById('a2to-dl').value.trim() || '0',
-          'max-upload-limit': document.getElementById('a2to-ul').value.trim() || '0',
-          'split': document.getElementById('a2to-split').value.trim() || '8',
-          'bt-max-peers': document.getElementById('a2to-peers').value.trim() || '40',
-          'seed-time': document.getElementById('a2to-seed-time').value.trim() || '0',
-          'seed-ratio': document.getElementById('a2to-seed-ratio').value.trim() || '1.0'
-        };
-        try {
-          const res = await apiFetch(`/api/aria2/tasks/${encodeURIComponent(activeOptsGid)}/options`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-          });
-          const d = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(d.error || 'Failed saving task options');
-          showToast('Task options updated', 'ok');
-          aria2TaskOptsDialog.close();
-          loadAria2Status();
-        } catch (err) {
-          showToast(err.message || 'Save failed', 'danger');
-        }
-      });
-
-      document.getElementById('aria2-settings-btn').addEventListener('click', openAria2SettingsDialog);
-      document.getElementById('aria2-settings-close').addEventListener('click', () => aria2SettingsDialog.close());
-      document.getElementById('aria2-settings-cancel').addEventListener('click', () => aria2SettingsDialog.close());
-      aria2SettingsForm.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const payload = {
-          'max-concurrent-downloads': document.getElementById('a2g-max-conc').value.trim() || '5',
-          'max-overall-download-limit': document.getElementById('a2g-dl').value.trim() || '0',
-          'max-overall-upload-limit': document.getElementById('a2g-ul').value.trim() || '0',
-          'split': document.getElementById('a2g-split').value.trim() || '16',
-          'max-connection-per-server': document.getElementById('a2g-max-srv').value.trim() || '16',
-          'bt-max-peers': document.getElementById('a2g-peers').value.trim() || '40',
-          'seed-time': document.getElementById('a2g-seed-time').value.trim() || '0',
-          'seed-ratio': document.getElementById('a2g-seed-ratio').value.trim() || '1.0',
-          'max-tries': document.getElementById('a2g-tries').value.trim() || '5',
-          'enable-http-keep-alive': document.getElementById('a2g-keepalive').checked,
-          'bt-save-metadata': document.getElementById('a2g-bt-meta').checked,
-          'follow-torrent': document.getElementById('a2g-follow').checked,
-          'content-disposition-default-utf8': document.getElementById('a2g-utf8').checked
-        };
-        try {
-          const res = await apiFetch('/api/aria2/options', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-          });
-          const d = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(d.error || 'Failed saving daemon settings');
-          showToast('Aria2 daemon settings applied (runtime)', 'ok');
-          aria2SettingsDialog.close();
-          loadAria2Status();
-        } catch (err) {
-          showToast(err.message || 'Save failed', 'danger');
-        }
-      });
-
-      aria2FilterBtns.forEach((btn) => {
-        btn.addEventListener('click', () => {
-          aria2Filter = btn.dataset.a2Filter || 'all';
-          aria2FilterBtns.forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
-          renderAria2Tasks();
-        });
-      });
-
-      aria2ModeNative.addEventListener('click', () => {
-        aria2ClassicMode = false;
-        aria2ModeNative.setAttribute('aria-pressed', 'true');
-        aria2ModeClassic.setAttribute('aria-pressed', 'false');
-        aria2NativePane.hidden = false;
-        aria2ClassicPane.hidden = true;
-        loadAria2Status();
-      });
-
-      aria2ModeClassic.addEventListener('click', () => {
-        aria2ClassicMode = true;
-        aria2ModeNative.setAttribute('aria-pressed', 'false');
-        aria2ModeClassic.setAttribute('aria-pressed', 'true');
-        aria2NativePane.hidden = true;
-        aria2ClassicPane.hidden = false;
-        if (!aria2Iframe.getAttribute('src')) aria2Iframe.setAttribute('src', '/downloader/');
-      });
-
-      aria2AddForm.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const urls = aria2UriInput.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-        if (!urls.length) { showToast('Enter an HTTP/HTTPS or Magnet URI first', 'danger'); aria2UriInput.focus(); return; }
-        const hdrRes = aria2ParseHeadersField();
-        if (!hdrRes.ok) { showToast(hdrRes.error, 'danger'); aria2HeadersInput.focus(); return; }
-        const asMirrors = Boolean(aria2OptMirrors?.checked) && urls.length > 1;
-        aria2AddBtn.disabled = true;
-        try {
-          const res = await apiFetch('/api/aria2/add', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              urls,
-              separate_tasks: !asMirrors && urls.length > 1,
-              filename: (!asMirrors && urls.length > 1) ? null : (aria2OutName.value.trim() || null),
-              dir: aria2DirInput.value.trim() || null,
-              connections: Number(aria2ConnSelect.getValue()) || 8,
-              headers: hdrRes.headers,
-              ...aria2CollectFormOptions()
-            })
-          });
-          const d = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(d.error || 'Add task failed');
-          aria2UriInput.value = '';
-          aria2OutName.value = '';
-          const count = Array.isArray(d.gids) ? d.gids.length : 1;
-          showToast(count > 1 ? `Added ${count} tasks` : `Added (${d.gid})`, 'ok');
-          if (Array.isArray(d.errors) && d.errors.length) {
-            showToast(`${d.errors.length} failed: ${d.errors[0]}`, 'warn');
-          }
-          await loadAria2Status();
-        } catch (err) {
-          showToast(err.message || 'Add task failed', 'danger');
-        } finally {
-          aria2AddBtn.disabled = false;
-        }
-      });
-
-      document.getElementById('aria2-pause-all').addEventListener('click', () => runAria2Action('pause_all'));
-      document.getElementById('aria2-resume-all').addEventListener('click', () => runAria2Action('resume_all'));
-      document.getElementById('aria2-purge-btn').addEventListener('click', () => runAria2Action('purge'));
-      document.getElementById('aria2-refresh-btn').addEventListener('click', () => loadAria2Status());
-
-      // =====================================================================
       // STATE LOADING, SSE & VIEW ROUTER
       // =====================================================================
       const loadState = async () => {
@@ -7685,7 +6430,6 @@
 
       const viewWorkbench = document.getElementById('view-workbench');
       const viewFiles = document.getElementById('view-files');
-      const viewAriang = document.getElementById('view-ariang');
       const viewExtensions = document.getElementById('view-extensions');
       const extOriginLabel = document.getElementById('ext-origin-label');
       const extServerCount = document.getElementById('ext-server-count');
@@ -7714,24 +6458,22 @@
       const detectInitialView = () => {
         const p = window.location.pathname || '/';
         if (p.startsWith('/files')) return 'files';
-        if (p.startsWith('/ariang')) return 'ariang';
         if (p.startsWith('/extensions')) return 'extensions';
         for (const ext of extMetaMap.values()) {
           const base = String(ext.path || '').replace(/\/+$/, '');
           if (base && p.startsWith(base)) return ext.id;
         }
         const q = new URLSearchParams(window.location.search).get('tab');
-        if (q === 'files' || q === 'ariang' || q === 'extensions' || (q && extMetaMap.has(q))) return q;
+        if (q === 'files' || q === 'extensions' || (q && extMetaMap.has(q))) return q;
         return 'workbench';
       };
 
       const switchView = (nextView, pushHistory = true) => {
         openCustomSelect?.close(false);
         const validExt = nextView && extViews.has(nextView);
-        activeView = (nextView === 'files' || nextView === 'ariang' || nextView === 'extensions' || validExt) ? nextView : 'workbench';
+        activeView = (nextView === 'files' || nextView === 'extensions' || validExt) ? nextView : 'workbench';
         viewWorkbench.hidden = activeView !== 'workbench';
         viewFiles.hidden = activeView !== 'files';
-        viewAriang.hidden = activeView !== 'ariang';
         if (viewExtensions) viewExtensions.hidden = activeView !== 'extensions';
         for (const [id, pane] of extViews.entries()) {
           pane.hidden = activeView !== id;
@@ -7745,21 +6487,25 @@
           const extMeta = extMetaMap.get(activeView);
           const targetPath = activeView === 'files'
             ? '/files/'
-            : (activeView === 'ariang' ? '/ariang/' : (activeView === 'extensions' ? '/extensions/' : (extMeta ? extMeta.path : '/')));
+            : (activeView === 'extensions' ? '/extensions/' : (extMeta ? extMeta.path : '/'));
           if (window.location.pathname !== targetPath) history.pushState({ view: activeView }, '', targetPath);
         }
-        clearInterval(aria2PollTimer);
         if (activeView === 'files') loadFilesDirectory(fmCurrentPath, false);
-        else if (activeView === 'ariang') {
-          if (!aria2ClassicMode) loadAria2Status();
-          aria2PollTimer = setInterval(() => {
-            if (activeView === 'ariang' && !aria2ClassicMode && document.visibilityState === 'visible' && !document.querySelector('dialog[open]')) {
-              loadAria2Status();
-            }
-          }, 1500);
-        } else if (extViewListeners.has(activeView)) {
+        else if (extViewListeners.has(activeView)) {
           extViewListeners.get(activeView).forEach((fn) => { try { fn(); } catch (_) {} });
         }
+        extAnyViewListeners.forEach((fn) => { try { fn(activeView); } catch (_) {} });
+      };
+
+      const extAnyViewListeners = [];
+      const confirmDelete = ({ title, desc, keepLabel = 'List Only', onKeep, onDelete }) => {
+        pendingDeleteAction = { kind: 'custom', onKeep, onDelete };
+        deleteTitle.textContent = title || 'Delete';
+        deleteDesc.textContent = desc || '';
+        deleteKeepBtn.textContent = keepLabel;
+        deleteKeepBtn.hidden = typeof onKeep !== 'function';
+        deleteFileBtn.hidden = typeof onDelete !== 'function';
+        deleteDialog.showModal?.();
       };
 
       const hostApi = {
@@ -7774,6 +6520,17 @@
         copyWithFeedback,
         formatBytes,
         formatSpeed,
+        formatEta,
+        progressColor,
+        CONN_PRESETS,
+        createFilenameNode,
+        setFilenameContent,
+        buildFileUrl,
+        openPlayer,
+        loadState,
+        confirmDelete,
+        setFmCurrentPath: (rel) => { fmCurrentPath = String(rel || ''); },
+        onAnyViewChange: (fn) => extAnyViewListeners.push(fn),
         statusLabel,
         engineLabel,
         jobsMap,
@@ -7799,6 +6556,7 @@
       window.NestHubHost = hostApi;
 
       const extIconFor = (id) => {
+        if (id === 'ariang') return ICONS.ariang();
         if (id === 'abyss') return ICONS.abyss();
         if (id === 'k2s') return ICONS.bolt();
         return ICONS.puzzle();
@@ -7817,10 +6575,7 @@
           extServerList.append(el('div', { className: 'ext-empty', textContent: 'No server engine extensions are currently loaded.' }));
           return;
         }
-        const defaultDesc = {
-          k2s: 'Keep2Share / TezFiles multi-proxy resolver and accelerated chunk downloader.',
-          abyss: 'Native Rust AES-256-CTR Abyss/Hydrax extractor and parallel /sora/ downloader (480p / 720p / 1080p).'
-        };
+        const defaultDesc = {};
         for (const ext of items) {
           const infoChildren = [
             el('div', { className: 'ext-title-line' }, [
@@ -7943,7 +6698,6 @@
         if (document.visibilityState === 'visible') {
           loadState();
           if (activeView === 'files') loadFilesDirectory(fmCurrentPath, false);
-          if (activeView === 'ariang' && !aria2ClassicMode) loadAria2Status();
         }
       });
 

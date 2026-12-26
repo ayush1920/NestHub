@@ -26,6 +26,8 @@ pub struct ExtHost {
     pub auth: Arc<AuthManager>,
     pub events_tx: broadcast::Sender<String>,
     pub http_client: reqwest::Client,
+    pub aria2_rpc_url: String,
+    pub aria2_rpc_secret: String,
 }
 
 /// Per-job execution context passed to `DownloadExtension::run_job`.

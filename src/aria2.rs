@@ -365,7 +365,7 @@ fn inject_token_into_rpc_call(obj: &mut Value, token: Option<&str>) -> Result<()
     Ok(())
 }
 
-pub(crate) async fn forward_jsonrpc_raw(
+pub async fn forward_jsonrpc_raw(
     client: &Client,
     rpc_url: &str,
     rpc_secret: &str,
@@ -628,7 +628,7 @@ fn filter_safe_options(raw: &Value, allowlist: &[&str]) -> Map<String, Value> {
     out
 }
 
-pub(crate) async fn aria2_snapshot(
+pub async fn aria2_snapshot(
     client: &Client,
     rpc_url: &str,
     rpc_secret: &str,
@@ -752,7 +752,7 @@ fn header_map_to_aria_vec(headers: &HeaderMap) -> Vec<String> {
     out
 }
 
-pub(crate) async fn aria2_add_uris(
+pub async fn aria2_add_uris(
     client: &Client,
     rpc_url: &str,
     rpc_secret: &str,
@@ -877,7 +877,7 @@ pub(crate) async fn aria2_add_uris(
         .ok_or_else(|| "Aria2 did not return task GID".to_string())
 }
 
-pub(crate) async fn aria2_add_encoded_file(
+pub async fn aria2_add_encoded_file(
     client: &Client,
     rpc_url: &str,
     rpc_secret: &str,
@@ -925,7 +925,7 @@ pub(crate) async fn aria2_add_encoded_file(
     Err("Aria2 did not return task GID".to_string())
 }
 
-pub(crate) async fn aria2_get_files(
+pub async fn aria2_get_files(
     client: &Client,
     rpc_url: &str,
     rpc_secret: &str,
@@ -971,7 +971,7 @@ pub(crate) async fn aria2_get_files(
     Ok(json!({ "ok": true, "gid": gid, "files": out }))
 }
 
-pub(crate) async fn aria2_get_peers(
+pub async fn aria2_get_peers(
     client: &Client,
     rpc_url: &str,
     rpc_secret: &str,
@@ -989,7 +989,7 @@ pub(crate) async fn aria2_get_peers(
     Ok(json!({ "ok": true, "gid": gid, "peers": val["result"] }))
 }
 
-pub(crate) async fn aria2_get_task_options(
+pub async fn aria2_get_task_options(
     client: &Client,
     rpc_url: &str,
     rpc_secret: &str,
@@ -1008,7 +1008,7 @@ pub(crate) async fn aria2_get_task_options(
     Ok(json!({ "ok": true, "gid": gid, "options": filtered }))
 }
 
-pub(crate) async fn aria2_set_task_options(
+pub async fn aria2_set_task_options(
     client: &Client,
     rpc_url: &str,
     rpc_secret: &str,
@@ -1089,7 +1089,7 @@ pub(crate) async fn aria2_set_task_options(
     Ok(json!({ "ok": true, "gid": gid, "applied": safe }))
 }
 
-pub(crate) async fn aria2_get_global_options(
+pub async fn aria2_get_global_options(
     client: &Client,
     rpc_url: &str,
     rpc_secret: &str,
@@ -1107,7 +1107,7 @@ pub(crate) async fn aria2_get_global_options(
     Ok(json!({ "ok": true, "options": filtered }))
 }
 
-pub(crate) async fn aria2_set_global_options(
+pub async fn aria2_set_global_options(
     client: &Client,
     rpc_url: &str,
     rpc_secret: &str,
@@ -1179,7 +1179,7 @@ async fn delete_task_artifacts(
     deleted_any
 }
 
-pub(crate) async fn aria2_control(
+pub async fn aria2_control(
     client: &Client,
     rpc_url: &str,
     rpc_secret: &str,

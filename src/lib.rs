@@ -8,18 +8,14 @@ pub mod ssrf;
 pub mod thumbnails;
 
 use crate::aria2::{
-    aria2_add_encoded_file, aria2_add_uris, aria2_control, aria2_get_files,
-    aria2_get_global_options, aria2_get_peers, aria2_get_task_options, aria2_set_global_options,
-    aria2_set_task_options, aria2_snapshot, forward_jsonrpc_raw, purge_existing_aria2_target,
-    run_aria2_download, unique_filename, Aria2TaskOptions,
+    purge_existing_aria2_target, run_aria2_download, unique_filename,
 };
 use crate::auth::{
     AuthManager, AuthUser, HasAuth, FILE_LINK_TTL_SECS, SESSION_COOKIE_NAME, SESSION_TTL_SECS,
 };
 use crate::ext::{DownloadExtension, ExtHost, ExtJobContext, JobUpdater};
 use crate::fs_ops::{
-    detect_mime_type, list_directory, render_ariang_html, resolve_safe_rel_path,
-    validate_single_entry_name,
+    detect_mime_type, list_directory, resolve_safe_rel_path, validate_single_entry_name,
 };
 use crate::hls::{inspect_media_url, looks_like_hls, run_ffmpeg_direct, run_parallel_hls_or_fallback};
 pub use crate::models::AppConfig;
@@ -31,7 +27,6 @@ use crate::ssrf::{
     derive_name_from_url, is_generic_placeholder_name, is_magnet_uri, is_metalink_url,
     is_torrent_url, magnet_display_name, validate_public_url,
 };
-use base64::{engine::general_purpose::STANDARD as B64STD, Engine as _};
 use crate::thumbnails::{
     is_valid_thumb_asset, is_valid_thumb_key, is_video_rel_path, ThumbnailManager,
     SPRITE_FILENAME, VTT_FILENAME,
@@ -134,6 +129,8 @@ impl AppState {
             auth: self.auth.clone(),
             events_tx: self.events_tx.clone(),
             http_client: self.client.clone(),
+            aria2_rpc_url: self.config.aria2_rpc_url.clone(),
+            aria2_rpc_secret: self.config.aria2_rpc_secret.clone(),
         }
     }
 
@@ -207,47 +204,6 @@ struct FsRenameBody {
 struct FsUploadQuery {
     path: Option<String>,
     filename: String,
-}
-
-#[derive(Deserialize)]
-struct Aria2AddBody {
-    urls: Vec<String>,
-    filename: Option<String>,
-    dir: Option<String>,
-    connections: Option<usize>,
-    headers: Option<HashMap<String, String>>,
-    #[serde(default)]
-    separate_tasks: Option<bool>,
-    #[serde(flatten, default)]
-    options: Aria2TaskOptions,
-}
-
-#[derive(Deserialize)]
-struct Aria2TorrentUploadBody {
-    #[serde(default)]
-    kind: Option<String>,
-    data_base64: String,
-    #[serde(default)]
-    filename: Option<String>,
-    #[serde(default)]
-    dir: Option<String>,
-    #[serde(flatten, default)]
-    options: Aria2TaskOptions,
-}
-
-#[derive(Deserialize)]
-struct Aria2TorrentFromFileBody {
-    path: String,
-    #[serde(default)]
-    dir: Option<String>,
-    #[serde(flatten, default)]
-    options: Aria2TaskOptions,
-}
-
-#[derive(Deserialize)]
-struct Aria2ActionBody {
-    gid: Option<String>,
-    action: String,
 }
 
 pub async fn run_server(config: AppConfig, extensions: Vec<Arc<dyn DownloadExtension>>) {
@@ -479,12 +435,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/files", get(|| async { Redirect::permanent("/files/") }))
         .route("/files/", get(serve_dashboard))
         .route("/files/{*rest}", get(serve_dashboard))
-        .route("/ariang", get(|| async { Redirect::permanent("/ariang/") }))
-        .route("/ariang/", get(serve_dashboard))
         .route("/extensions", get(|| async { Redirect::permanent("/extensions/") }))
         .route("/extensions/", get(serve_dashboard))
-        .route("/downloader", get(|| async { Redirect::permanent("/downloader/") }))
-        .route("/downloader/", get(serve_downloader))
         .route("/login", get(serve_login))
         .route("/api/login", post(api_login))
         .route("/api/logout", post(api_logout))
@@ -508,32 +460,6 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/fs/upload",
             post(api_fs_upload).layer(DefaultBodyLimit::disable()),
-        )
-        .route("/api/aria2/status", get(api_aria2_status))
-        .route("/api/aria2/add", post(api_aria2_add))
-        .route(
-            "/api/aria2/torrent",
-            post(api_aria2_add_torrent).layer(DefaultBodyLimit::max(24 * 1024 * 1024)),
-        )
-        .route("/api/aria2/torrent-from-file", post(api_aria2_torrent_from_file))
-        .route("/api/aria2/action", post(api_aria2_action))
-        .route("/api/aria2/tasks/{gid}/files", get(api_aria2_task_files))
-        .route("/api/aria2/tasks/{gid}/peers", get(api_aria2_task_peers))
-        .route(
-            "/api/aria2/tasks/{gid}/options",
-            get(api_aria2_get_task_options).post(api_aria2_set_task_options),
-        )
-        .route(
-            "/api/aria2/options",
-            get(api_aria2_get_global_options).post(api_aria2_set_global_options),
-        )
-        .route(
-            "/api/aria2/rpc",
-            post(api_aria2_jsonrpc).layer(DefaultBodyLimit::max(24 * 1024 * 1024)),
-        )
-        .route(
-            "/jsonrpc",
-            post(api_aria2_jsonrpc).layer(DefaultBodyLimit::max(24 * 1024 * 1024)),
         )
         .route("/api/files/{*name}", get(api_serve_file).delete(api_delete_file))
         .route("/api/thumbs/{*path}", get(api_thumbs_status))
@@ -655,48 +581,6 @@ async fn serve_dashboard(
 ) -> Response {
     if !has_valid_session_cookie(&headers, &state.auth) {
         return redirect_to_login_with_next(&uri);
-    }
-    Html(INDEX_HTML).into_response()
-}
-
-async fn serve_downloader(
-    headers: HeaderMap,
-    uri: OriginalUri,
-    State(state): State<AppState>,
-) -> Response {
-    if !has_valid_session_cookie(&headers, &state.auth) {
-        return redirect_to_login_with_next(&uri);
-    }
-    let candidate_paths = [
-        std::env::var("ARIANG_HTML_PATH").ok(),
-        Some("/var/www/ariang/index.html".to_string()),
-        Some("/var/www/downloader/index.html".to_string()),
-    ];
-    for maybe_path in candidate_paths.into_iter().flatten() {
-        if let Ok(raw_html) = tokio::fs::read_to_string(&maybe_path).await {
-            let proto = headers
-                .get("x-forwarded-proto")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("http");
-            let host_hdr = headers
-                .get(header::HOST)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("localhost");
-            let (host_only, explicit_port) = match host_hdr.rsplit_once(':') {
-                Some((h, p)) if !h.contains(']') && p.chars().all(|c| c.is_ascii_digit()) => {
-                    (h, Some(p))
-                }
-                _ => (host_hdr, None),
-            };
-            let port = explicit_port.unwrap_or_else(|| {
-                if proto.eq_ignore_ascii_case("https") {
-                    "443"
-                } else {
-                    "80"
-                }
-            });
-            return Html(render_ariang_html(&raw_html, proto, host_only, port)).into_response();
-        }
     }
     Html(INDEX_HTML).into_response()
 }
@@ -2613,383 +2497,6 @@ async fn api_fs_upload(
         .send(json!({"type": "files_changed"}).to_string());
     Json(json!({"ok": true, "path": rel_saved, "name": final_name, "size": written}))
         .into_response()
-}
-
-async fn api_aria2_status(_user: AuthUser, State(state): State<AppState>) -> impl IntoResponse {
-    Json(
-        aria2_snapshot(
-            &state.client,
-            &state.config.aria2_rpc_url,
-            &state.config.aria2_rpc_secret,
-            &state.config.download_dir,
-        )
-        .await,
-    )
-}
-
-async fn resolve_aria2_target_dir(
-    root: &Path,
-    dir_rel: &str,
-) -> Result<std::path::PathBuf, (StatusCode, &'static str)> {
-    let (target_dir, _) = resolve_safe_rel_path(root, dir_rel, false)?;
-    if tokio::fs::create_dir_all(&target_dir).await.is_err() {
-        return Err((StatusCode::INTERNAL_SERVER_ERROR, "Could not create subfolder"));
-    }
-    let (canon_dir, _) = resolve_safe_rel_path(root, dir_rel, true)?;
-    Ok(canon_dir)
-}
-
-async fn api_aria2_add(
-    _user: AuthUser,
-    State(state): State<AppState>,
-    Json(body): Json<Aria2AddBody>,
-) -> Response {
-    let dir_rel = body.dir.as_deref().unwrap_or("");
-    let target_dir = match resolve_aria2_target_dir(&state.config.download_dir, dir_rel).await {
-        Ok(d) => d,
-        Err((st, msg)) => return (st, Json(json!({"error": msg}))).into_response(),
-    };
-    let clean_urls: Vec<String> = body
-        .urls
-        .into_iter()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if clean_urls.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "Provide at least one valid http(s) or magnet URI"})),
-        )
-            .into_response();
-    }
-    let conns = body.connections.unwrap_or(8);
-    let separate = body.separate_tasks.unwrap_or(false) && clean_urls.len() > 1;
-    if separate {
-        let mut gids = Vec::new();
-        let mut errors = Vec::new();
-        for u in clean_urls {
-            match aria2_add_uris(
-                &state.client,
-                &state.config.aria2_rpc_url,
-                &state.config.aria2_rpc_secret,
-                &target_dir,
-                vec![u.clone()],
-                None,
-                conns,
-                body.headers.clone(),
-                Some(&body.options),
-            )
-            .await
-            {
-                Ok(gid) => gids.push(gid),
-                Err(e) => errors.push(format!("{u}: {e}")),
-            }
-        }
-        if gids.is_empty() {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": errors.join("; "), "errors": errors})),
-            )
-                .into_response();
-        }
-        return Json(json!({"ok": true, "gid": gids[0], "gids": gids, "errors": errors}))
-            .into_response();
-    }
-    match aria2_add_uris(
-        &state.client,
-        &state.config.aria2_rpc_url,
-        &state.config.aria2_rpc_secret,
-        &target_dir,
-        clean_urls,
-        body.filename,
-        conns,
-        body.headers,
-        Some(&body.options),
-    )
-    .await
-    {
-        Ok(gid) => Json(json!({"ok": true, "gid": gid, "gids": [gid]})).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
-    }
-}
-
-async fn api_aria2_add_torrent(
-    _user: AuthUser,
-    State(state): State<AppState>,
-    Json(body): Json<Aria2TorrentUploadBody>,
-) -> Response {
-    let dir_rel = body.dir.as_deref().unwrap_or("");
-    let target_dir = match resolve_aria2_target_dir(&state.config.download_dir, dir_rel).await {
-        Ok(d) => d,
-        Err((st, msg)) => return (st, Json(json!({"error": msg}))).into_response(),
-    };
-    let raw_b64 = body
-        .data_base64
-        .split_once(',')
-        .map(|(_, rest)| rest)
-        .unwrap_or(&body.data_base64)
-        .trim();
-    let bytes = match B64STD.decode(raw_b64) {
-        Ok(b) => b,
-        Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": format!("Invalid base64 torrent payload: {e}")})),
-            )
-                .into_response()
-        }
-    };
-    let inferred_kind = body
-        .kind
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_else(|| {
-            let fname_low = body.filename.as_deref().unwrap_or("").to_ascii_lowercase();
-            if fname_low.ends_with(".metalink") || fname_low.ends_with(".meta4") {
-                "metalink".to_string()
-            } else {
-                "torrent".to_string()
-            }
-        });
-    match aria2_add_encoded_file(
-        &state.client,
-        &state.config.aria2_rpc_url,
-        &state.config.aria2_rpc_secret,
-        &target_dir,
-        &inferred_kind,
-        &bytes,
-        Some(&body.options),
-    )
-    .await
-    {
-        Ok(gid) => Json(json!({"ok": true, "gid": gid, "kind": inferred_kind})).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
-    }
-}
-
-async fn api_aria2_torrent_from_file(
-    _user: AuthUser,
-    State(state): State<AppState>,
-    Json(body): Json<Aria2TorrentFromFileBody>,
-) -> Response {
-    let (src_abs, src_clean) =
-        match resolve_safe_rel_path(&state.config.download_dir, &body.path, true) {
-            Ok(res) if !res.1.is_empty() => res,
-            Ok(_) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error": "Invalid torrent file path"})),
-                )
-                    .into_response()
-            }
-            Err((st, msg)) => return (st, Json(json!({"error": msg}))).into_response(),
-        };
-    let low = src_clean.to_ascii_lowercase();
-    let kind = if low.ends_with(".metalink") || low.ends_with(".meta4") {
-        "metalink"
-    } else if low.ends_with(".torrent") {
-        "torrent"
-    } else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "Selected file must be a .torrent, .metalink, or .meta4 file"})),
-        )
-            .into_response();
-    };
-    let bytes = match tokio::fs::read(&src_abs).await {
-        Ok(b) => b,
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": format!("Failed reading file: {e}")})),
-            )
-                .into_response()
-        }
-    };
-    let default_dir = src_clean.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
-    let dir_rel = body.dir.as_deref().unwrap_or(default_dir);
-    let target_dir = match resolve_aria2_target_dir(&state.config.download_dir, dir_rel).await {
-        Ok(d) => d,
-        Err((st, msg)) => return (st, Json(json!({"error": msg}))).into_response(),
-    };
-    match aria2_add_encoded_file(
-        &state.client,
-        &state.config.aria2_rpc_url,
-        &state.config.aria2_rpc_secret,
-        &target_dir,
-        kind,
-        &bytes,
-        Some(&body.options),
-    )
-    .await
-    {
-        Ok(gid) => Json(json!({"ok": true, "gid": gid, "kind": kind})).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
-    }
-}
-
-async fn api_aria2_task_files(
-    _user: AuthUser,
-    State(state): State<AppState>,
-    AxumPath(gid): AxumPath<String>,
-) -> Response {
-    match aria2_get_files(
-        &state.client,
-        &state.config.aria2_rpc_url,
-        &state.config.aria2_rpc_secret,
-        &state.config.download_dir,
-        gid.trim(),
-    )
-    .await
-    {
-        Ok(val) => Json(val).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
-    }
-}
-
-async fn api_aria2_task_peers(
-    _user: AuthUser,
-    State(state): State<AppState>,
-    AxumPath(gid): AxumPath<String>,
-) -> Response {
-    match aria2_get_peers(
-        &state.client,
-        &state.config.aria2_rpc_url,
-        &state.config.aria2_rpc_secret,
-        gid.trim(),
-    )
-    .await
-    {
-        Ok(val) => Json(val).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
-    }
-}
-
-async fn api_aria2_get_task_options(
-    _user: AuthUser,
-    State(state): State<AppState>,
-    AxumPath(gid): AxumPath<String>,
-) -> Response {
-    match aria2_get_task_options(
-        &state.client,
-        &state.config.aria2_rpc_url,
-        &state.config.aria2_rpc_secret,
-        gid.trim(),
-    )
-    .await
-    {
-        Ok(val) => Json(val).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
-    }
-}
-
-async fn api_aria2_set_task_options(
-    _user: AuthUser,
-    State(state): State<AppState>,
-    AxumPath(gid): AxumPath<String>,
-    Json(payload): Json<Value>,
-) -> Response {
-    match aria2_set_task_options(
-        &state.client,
-        &state.config.aria2_rpc_url,
-        &state.config.aria2_rpc_secret,
-        gid.trim(),
-        &payload,
-    )
-    .await
-    {
-        Ok(val) => Json(val).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
-    }
-}
-
-async fn api_aria2_get_global_options(
-    _user: AuthUser,
-    State(state): State<AppState>,
-) -> Response {
-    match aria2_get_global_options(
-        &state.client,
-        &state.config.aria2_rpc_url,
-        &state.config.aria2_rpc_secret,
-    )
-    .await
-    {
-        Ok(val) => Json(val).into_response(),
-        Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({"error": e}))).into_response(),
-    }
-}
-
-async fn api_aria2_set_global_options(
-    _user: AuthUser,
-    State(state): State<AppState>,
-    Json(payload): Json<Value>,
-) -> Response {
-    match aria2_set_global_options(
-        &state.client,
-        &state.config.aria2_rpc_url,
-        &state.config.aria2_rpc_secret,
-        &payload,
-    )
-    .await
-    {
-        Ok(val) => Json(val).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
-    }
-}
-
-async fn api_aria2_action(
-    _user: AuthUser,
-    State(state): State<AppState>,
-    Json(body): Json<Aria2ActionBody>,
-) -> Response {
-    match aria2_control(
-        &state.client,
-        &state.config.aria2_rpc_url,
-        &state.config.aria2_rpc_secret,
-        &state.config.download_dir,
-        body.action.trim(),
-        body.gid.as_deref(),
-    )
-    .await
-    {
-        Ok(res) => {
-            if matches!(body.action.trim(), "remove" | "delete_files" | "purge") {
-                let _ = state
-                    .events_tx
-                    .send(json!({"type": "files_changed"}).to_string());
-            }
-            Json(json!({"ok": true, "result": res["result"], "deleted_files": res.get("deleted_files")})).into_response()
-        }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
-    }
-}
-
-async fn api_aria2_jsonrpc(
-    _user: AuthUser,
-    State(state): State<AppState>,
-    Json(payload): Json<Value>,
-) -> Response {
-    match forward_jsonrpc_raw(
-        &state.client,
-        &state.config.aria2_rpc_url,
-        &state.config.aria2_rpc_secret,
-        payload,
-    )
-    .await
-    {
-        Ok(val) => Json(val).into_response(),
-        Err(e) => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({
-                "jsonrpc": "2.0",
-                "id": null,
-                "error": { "code": -32000, "message": e }
-            })),
-        )
-            .into_response(),
-    }
 }
 
 async fn api_sse_events(
